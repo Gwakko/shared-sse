@@ -1,0 +1,35 @@
+// Core
+export { SharedEventSource } from './SharedEventSource';
+
+// Building blocks (advanced usage / reuse without tab sharing)
+export { SseConnection, parseRetryAfter } from './SseConnection';
+export { SseParser } from './SseParser';
+export { MessageBus } from './MessageBus';
+export { TabCoordinator } from './TabCoordinator';
+export { LockCoordinator } from './LockCoordinator';
+export type { Coordinator } from './Coordinator';
+export { SubscriptionManager } from './SubscriptionManager';
+export { SseError } from './errors';
+export { safeJsonParse, resolveSafeUrl } from './utils/security';
+export { memoryStorage, noopStorage, webStorage, cookieStorage, prefixedStorage } from './storage';
+export { StateStore } from './persistence';
+
+export type { SseErrorCode, SerializedSseError } from './errors';
+export type { SseParserHandlers } from './SseParser';
+export type { StorageProvider, CookieStorageOptions } from './storage';
+export type { PersistOptions } from './persistence';
+export type {
+  SharedEventSourceOptions,
+  SseConnectionOptions,
+  ConnectionState,
+  TabRole,
+  Unsubscribe,
+  EventHandler,
+  EventMeta,
+  EventMap,
+  SseMessage,
+  BusMessage,
+  Logger,
+  HeadersResolver,
+  PageVisibility,
+} from './types';

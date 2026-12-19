@@ -1,0 +1,14 @@
+node_modules/
+dist/
+.env
+.DS_Store
+*.log
+.idea/
+.vscode/
+coverage/
+
+# example servers
+examples/php/data/
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal

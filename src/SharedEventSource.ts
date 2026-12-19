@@ -1,0 +1,709 @@
+import './utils/disposable';
+import { generateId } from './utils/id';
+import { MessageBus } from './MessageBus';
+import { TabCoordinator } from './TabCoordinator';
+import { LockCoordinator } from './LockCoordinator';
+import { StateStore } from './persistence';
+import type { Coordinator } from './Coordinator';
+import { SseConnection } from './SseConnection';
+import { SubscriptionManager } from './SubscriptionManager';
+import { SseError, type SerializedSseError } from './errors';
+import { BUS, CHANNEL_PREFIX, LIFECYCLE, SSE_DEFAULTS, busVisReply } from './constants';
+import { RecentIds, hash, resolveSafeUrl, safeJsonParse } from './utils/security';
+import type {
+  ConnectionState,
+  EventHandler,
+  EventMap,
+  EventMeta,
+  Logger,
+  PageVisibility,
+  SharedEventSourceOptions,
+  SseMessage,
+  TabRole,
+  Unsubscribe,
+} from './types';
+
+const NOOP_LOGGER: Logger = { debug() {}, info() {}, warn() {}, error() {} };
+
+interface WireMessage {
+  event: string;
+  data: unknown;
+  id?: string;
+  lastEventId?: string;
+}
+
+interface WireState {
+  state: ConnectionState;
+  lastEventId?: string;
+  /** `undefined` = tab never used runtime auth; `null` = explicitly deauthenticated. */
+  token?: string | null;
+}
+
+/**
+ * SharedEventSource — ONE Server-Sent Events connection shared by every tab of
+ * an origin.
+ *
+ * The leader tab owns the (fetch-based, hardened) stream; followers receive
+ * events over BroadcastChannel. When the leader goes away another tab takes
+ * over and resumes from the shared `Last-Event-ID`, so events are neither lost
+ * nor (thanks to id de-duplication) delivered twice.
+ *
+ * @example
+ * type Events = { 'order.created': { id: string }; ping: number };
+ * const sse = new SharedEventSource<Events>('/api/stream', {
+ *   auth: () => localStorage.getItem('token'),
+ * });
+ * sse.on('order.created', (o) => render(o.id));
+ * await sse.connect();
+ */
+export class SharedEventSource<TEvents extends EventMap = EventMap> implements Disposable {
+  private readonly url: string;
+  private readonly tabId = generateId();
+  private readonly log: Logger;
+  private readonly bus: MessageBus;
+  private readonly coordinator: Coordinator;
+  private readonly vis: PageVisibility | null;
+  private readonly store: StateStore | null;
+  private readonly pauseMs: number | undefined;
+  private pauseTimer: ReturnType<typeof setTimeout> | null = null;
+  private pausing = false;
+  private readonly subs = new SubscriptionManager();
+  private readonly syncStore = new Map<string, unknown>();
+  private readonly seen: RecentIds;
+  private readonly cleanups: Unsubscribe[] = [];
+  private readonly dom = new AbortController();
+
+  private conn: SseConnection | null = null;
+  private connCleanups: Unsubscribe[] = [];
+  private disposed = false;
+
+  /** State as seen by this tab: own connection when leader, last broadcast otherwise. */
+  private remoteState: ConnectionState = 'idle';
+  private prevState: ConnectionState = 'idle';
+  private _lastEventId: string | undefined;
+  /** True while the cursor only came from storage — any live value from the group replaces it. */
+  private cursorFromStorage = false;
+  /** Runtime auth override. `undefined` → use `options.auth`; string → that token; null → deauthenticated. */
+  private runtimeToken: string | null | undefined;
+  private lastAuth: boolean;
+
+  constructor(
+    url: string,
+    private readonly options: SharedEventSourceOptions<TEvents> = {} as SharedEventSourceOptions<TEvents>,
+  ) {
+    this.url = resolveSafeUrl(url, { credentials: options.credentials, allowInsecure: options.allowInsecure });
+    this.log = options.debug ? (options.logger ?? console) : NOOP_LOGGER;
+    this.seen = new RecentIds(options.dedupeWindow ?? SSE_DEFAULTS.DEDUPE_WINDOW);
+    this.lastAuth = !!options.auth;
+    this.store = options.storage ? new StateStore(options.storage, this.url, options.persist, this.log) : null;
+
+    // Channel scoped per endpoint — two different streams on one origin must
+    // not share an election.
+    const channel = options.channelName ?? `${CHANNEL_PREFIX}:${hash(this.url)}`;
+    this.bus = new MessageBus(channel, this.tabId);
+    this.coordinator = this.createCoordinator(channel);
+    this.vis = options.pageVisibility ?? defaultVisibility();
+    this.pauseMs = options.pauseWhenHidden !== undefined && this.vis ? Math.max(0, options.pauseWhenHidden) : undefined;
+
+    // A leader is healthy while its connection is making progress. Crucially,
+    // a leader that is merely retrying (server down) stays healthy — otherwise
+    // every tab would take over in turn and hammer the dead server.
+    this.coordinator.setHealthCheck(() => this.conn?.healthy ?? false);
+    this.cleanups.push(
+      this.coordinator.onLeaderUnhealthy(() => {
+        this.log.warn('[SharedSSE] leader connection unhealthy — reconnecting');
+        this.reconnectConn();
+      }),
+    );
+
+    this.cleanups.push(
+      this.bus.subscribe<WireMessage>(BUS.MESSAGE, (m) => this.onWireMessage(m)),
+      this.bus.subscribe<{ type: string; state?: ConnectionState; error?: SerializedSseError; isLeader?: boolean }>(
+        BUS.LIFECYCLE,
+        (m) => this.onLifecycle(m),
+      ),
+      this.bus.subscribe<void>(BUS.RECONNECT, () => {
+        if (this.coordinator.isLeader) this.reconnectConn();
+      }),
+      this.bus.subscribe<{ visible: boolean }>(BUS.VISIBILITY, (m) => this.onVisibilityAnnounce(!!m?.visible)),
+      this.bus.subscribe<{ replyId: string }>(BUS.VIS_QUERY, (q) => {
+        // Only visible tabs answer; silence means "hidden".
+        if (this.vis && !this.vis.hidden && typeof q?.replyId === 'string') this.bus.publish(busVisReply(q.replyId), true);
+      }),
+      this.bus.subscribe<{ key: string; value: unknown }>(BUS.SYNC, (m) => {
+        if (typeof m?.key !== 'string') return;
+        this.syncStore.set(m.key, m.value);
+        this.subs.emit(`sync:${m.key}`, m.value);
+      }),
+      this.bus.subscribe<{ token: string | null }>(BUS.AUTH, (m) => this.applyToken(m?.token ?? null, false)),
+      this.bus.subscribe<void>(BUS.HELLO, () => {
+        if (!this.coordinator.isLeader) return;
+        const reply: WireState = { state: this.conn?.state ?? 'idle', lastEventId: this._lastEventId, token: this.runtimeToken };
+        this.bus.publish(BUS.STATE, reply);
+      }),
+      this.bus.subscribe<WireState>(BUS.STATE, (s) => {
+        if (this.coordinator.isLeader || !s) return;
+        if (s.lastEventId && (!this._lastEventId || this.cursorFromStorage)) {
+          this._lastEventId = s.lastEventId;
+          this.cursorFromStorage = false;
+        }
+        if (s.token !== undefined && this.runtimeToken === undefined) this.runtimeToken = s.token;
+        // For a late joiner this is a normal idle → <state> transition, so
+        // onConnect() etc. fire as if it had been there from the start.
+        this.onLifecycle({ type: 'state', state: s.state });
+        // The group gave up before this page existed (server was down, now maybe back).
+        // Opening a page is a fresh reason to try again — once per joining tab, so it
+        // cannot become a retry storm.
+        if (s.state === 'failed') this.bus.publish(BUS.RECONNECT, undefined);
+      }),
+    );
+
+    this.coordinator.onBecomeLeader(() => {
+      this.becomeLeader();
+      this.bus.broadcast(BUS.LIFECYCLE, { type: 'leader', isLeader: true });
+    });
+    this.coordinator.onLoseLeadership(() => {
+      this.loseLeadership();
+      this.bus.broadcast(BUS.LIFECYCLE, { type: 'leader', isLeader: false });
+    });
+
+    this.installDomListeners();
+  }
+
+  // ─── status ───────────────────────────────────────────────────────────────
+
+  get tabRole(): TabRole {
+    return this.coordinator.isLeader ? 'leader' : 'follower';
+  }
+
+  /** Connection state of the SHARED stream (same value in every tab). */
+  get state(): ConnectionState {
+    return this.coordinator.isLeader && this.conn ? this.conn.state : this.remoteState;
+  }
+
+  get connected(): boolean {
+    return this.state === 'connected';
+  }
+
+  /** Last event id seen by the group (what a new leader resumes from). */
+  get lastEventId(): string | undefined {
+    return this._lastEventId;
+  }
+
+  get isActive(): boolean {
+    return this.vis ? !this.vis.hidden : true;
+  }
+
+  get isAuthenticated(): boolean {
+    return this.runtimeToken !== undefined ? this.runtimeToken !== null : !!this.options.auth;
+  }
+
+  /** Join the group: ask for current state, then run the election. */
+  async connect(): Promise<void> {
+    if (this.disposed) return;
+    await this.restore(); // BEFORE the election, so a new leader's first request already resumes
+    if (this.disposed) return;
+    this.bus.publish(BUS.HELLO, undefined);
+    this.announceVisibility();
+    await this.coordinator.elect();
+  }
+
+  /**
+   * Load persisted state. Bounded: a slow async provider delays the connection
+   * by at most STORAGE_LOAD_TIMEOUT, then we connect without it.
+   */
+  private async restore(): Promise<void> {
+    const store = this.store;
+    if (!store) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<undefined>((r) => {
+      timer = setTimeout(() => r(undefined), SSE_DEFAULTS.STORAGE_LOAD_TIMEOUT);
+    });
+    const loaded = Promise.all([
+      this._lastEventId === undefined ? store.loadLastEventId() : undefined,
+      this.runtimeToken === undefined ? store.loadToken() : undefined,
+    ]);
+    const res = await Promise.race([loaded, timeout]);
+    clearTimeout(timer);
+    if (!res || this.disposed) return;
+    const [id, token] = res;
+    // Re-check: a live value (HELLO reply, authenticate()) always beats a stored one.
+    if (id && this._lastEventId === undefined) {
+      this._lastEventId = id;
+      this.cursorFromStorage = true;
+    }
+    if (token && this.runtimeToken === undefined) {
+      this.runtimeToken = token;
+      this.lastAuth = true;
+    }
+  }
+
+  // ─── subscriptions ────────────────────────────────────────────────────────
+
+  /** Subscribe to a named SSE event (`event:` field, default `message`). Works in every tab. */
+  on<K extends keyof TEvents & string>(event: K, handler: (data: TEvents[K], meta: EventMeta) => void): Unsubscribe;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  on(event: string, handler: (data: any, meta: EventMeta) => void): Unsubscribe;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  on(event: string, handler: (data: any, meta: EventMeta) => void): Unsubscribe {
+    return this.subs.on(event, handler);
+  }
+
+  once<K extends keyof TEvents & string>(event: K, handler: (data: TEvents[K], meta: EventMeta) => void): Unsubscribe;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  once(event: string, handler: (data: any, meta: EventMeta) => void): Unsubscribe;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  once(event: string, handler: (data: any, meta: EventMeta) => void): Unsubscribe {
+    return this.subs.once(event, handler);
+  }
+
+  off(event: string, handler?: EventHandler): void {
+    this.subs.off(event, handler);
+  }
+
+  /** Every event, whatever its name. */
+  onAny(handler: (data: unknown, meta: EventMeta) => void): Unsubscribe {
+    return this.subs.on(LIFECYCLE.ANY, handler);
+  }
+
+  /**
+   * Async iterator over an event. The internal queue is bounded
+   * (`streamBuffer`, default 1000; oldest dropped) so a stalled consumer
+   * cannot grow memory without limit.
+   */
+  stream<K extends keyof TEvents & string>(event: K, signal?: AbortSignal): AsyncGenerator<TEvents[K]>;
+  stream(event: string, signal?: AbortSignal): AsyncGenerator<unknown>;
+  stream(event: string, signal?: AbortSignal): AsyncGenerator<unknown> {
+    return this.iterate(event, signal);
+  }
+
+  private async *iterate(event: string, signal?: AbortSignal): AsyncGenerator<unknown> {
+    const limit = this.options.streamBuffer ?? SSE_DEFAULTS.STREAM_BUFFER;
+    const queue: unknown[] = [];
+    let wake: (() => void) | null = null;
+    const off = this.subs.on(event, (d) => {
+      queue.push(d);
+      if (queue.length > limit) queue.shift();
+      wake?.();
+    });
+    const onAbort = () => wake?.();
+    signal?.addEventListener('abort', onAbort);
+    try {
+      while (!signal?.aborted && !this.disposed) {
+        if (queue.length === 0) await new Promise<void>((r) => (wake = r));
+        wake = null;
+        while (queue.length) yield queue.shift();
+      }
+    } finally {
+      off();
+      signal?.removeEventListener('abort', onAbort);
+    }
+  }
+
+  // ─── lifecycle hooks (fire in EVERY tab) ──────────────────────────────────
+
+  onConnect(fn: () => void): Unsubscribe {
+    return this.subs.on(LIFECYCLE.CONNECT, () => fn());
+  }
+  onDisconnect(fn: () => void): Unsubscribe {
+    return this.subs.on(LIFECYCLE.DISCONNECT, () => fn());
+  }
+  onReconnecting(fn: () => void): Unsubscribe {
+    return this.subs.on(LIFECYCLE.RECONNECTING, () => fn());
+  }
+  /** Fired when the leader gave up (retries exhausted or fatal error). Offer the user a retry → `reconnect()`. */
+  onReconnectFailed(fn: (error?: SseError) => void): Unsubscribe {
+    return this.subs.on(LIFECYCLE.RECONNECT_FAILED, (e) => fn(e as SseError | undefined));
+  }
+  onError(fn: (error: SseError) => void): Unsubscribe {
+    return this.subs.on(LIFECYCLE.ERROR, (e) => fn(e as SseError));
+  }
+  onStateChange(fn: (state: ConnectionState) => void): Unsubscribe {
+    return this.subs.on(LIFECYCLE.STATE, (s) => fn(s as ConnectionState));
+  }
+  onLeaderChange(fn: (isLeader: boolean) => void): Unsubscribe {
+    return this.subs.on(LIFECYCLE.LEADER, (v) => fn(v as boolean));
+  }
+  onActive(fn: () => void): Unsubscribe {
+    return this.subs.on(LIFECYCLE.ACTIVE, (a) => a && fn());
+  }
+  onInactive(fn: () => void): Unsubscribe {
+    return this.subs.on(LIFECYCLE.ACTIVE, (a) => !a && fn());
+  }
+  onAuthChange(fn: (authenticated: boolean) => void): Unsubscribe {
+    return this.subs.on(LIFECYCLE.AUTH, (a) => fn(a as boolean));
+  }
+
+  // ─── control ──────────────────────────────────────────────────────────────
+
+  /** Retry now (resets the retry budget). Safe from any tab; use after `onReconnectFailed`. */
+  reconnect(): void {
+    if (this.coordinator.isLeader && this.conn) this.reconnectConn();
+    else if (this.coordinator.isLeader) this.becomeLeader();
+    else this.bus.publish(BUS.RECONNECT, undefined);
+  }
+
+  /**
+   * Switch credentials at runtime (login / token rotation). The new token is
+   * kept in memory only and shared with the other tabs (same-origin
+   * BroadcastChannel) so whichever tab becomes leader can authenticate.
+   */
+  authenticate(token: string): void {
+    if (!token) throw new SseError('auth', 'authenticate() requires a token');
+    this.applyToken(token, true);
+  }
+
+  /** Log out: the leader closes the stream; `authenticate()` resumes it. */
+  deauthenticate(): void {
+    this.applyToken(null, true);
+  }
+
+  // ─── cross-tab state (no server round-trip) ───────────────────────────────
+
+  sync<T>(key: string, value: T): void {
+    this.syncStore.set(key, value);
+    this.bus.broadcast(BUS.SYNC, { key, value });
+  }
+  getSync<T>(key: string): T | undefined {
+    return this.syncStore.get(key) as T | undefined;
+  }
+  onSync<T>(key: string, fn: (value: T) => void): Unsubscribe {
+    return this.subs.on(`sync:${key}`, (v) => fn(v as T));
+  }
+
+  /** Leave the group, close the stream if leader, free everything. */
+  disconnect(): void {
+    this[Symbol.dispose]();
+  }
+
+  // ─── leader side ──────────────────────────────────────────────────────────
+
+  private becomeLeader(): void {
+    if (this.disposed || this.runtimeToken === null) return; // deauthenticated: stay idle
+    this.teardownConnection();
+
+    const conn = new SseConnection(this.url, {
+      method: this.options.method,
+      body: this.options.body,
+      credentials: this.options.credentials,
+      fetch: this.options.fetch,
+      reconnect: this.options.reconnect,
+      reconnectBaseDelay: this.options.reconnectBaseDelay,
+      reconnectMaxDelay: this.options.reconnectMaxDelay,
+      reconnectMaxRetries: this.options.reconnectMaxRetries,
+      minUptime: this.options.minUptime,
+      heartbeatTimeout: this.options.heartbeatTimeout,
+      maxEventSize: this.options.maxEventSize,
+      lastEventId: this._lastEventId,
+      headers: (ctx) => this.resolveHeaders(ctx),
+      retryAuthOnce: !!this.options.auth,
+      logger: this.log,
+    });
+    this.conn = conn;
+    this.connCleanups.push(
+      conn.onMessage((m) => this.onSseMessage(m, conn)),
+      conn.onStateChange((state) => {
+        this.bus.broadcast(BUS.LIFECYCLE, { type: 'state', state, lastEventId: conn.lastEventId });
+      }),
+      conn.onError((e) => this.bus.broadcast(BUS.LIFECYCLE, { type: 'error', error: e.toJSON() })),
+    );
+    this.pausing = false;
+    conn.start();
+    this.schedulePause();
+  }
+
+  private loseLeadership(): void {
+    this.teardownConnection();
+  }
+
+  private teardownConnection(): void {
+    this.cancelPauseTimer();
+    this.pausing = false;
+    for (const off of this.connCleanups) off();
+    this.connCleanups = [];
+    if (this.conn) {
+      // Keep the freshest id so the next leader resumes exactly here.
+      this._lastEventId = this.conn.lastEventId ?? this._lastEventId;
+      this.conn[Symbol.dispose]();
+      this.conn = null;
+    }
+  }
+
+  private async resolveHeaders(ctx: { refresh: boolean }): Promise<HeadersInit> {
+    const src = this.options.headers;
+    const h = new Headers(typeof src === 'function' ? await src(ctx) : src);
+
+    let token: string | null | undefined;
+    if (this.runtimeToken !== undefined) token = this.runtimeToken;
+    else if (this.options.auth) token = await this.options.auth(ctx);
+    else return h;
+
+    if (!token) throw new SseError('auth', 'No auth token available');
+    if (/[\r\n\0]/.test(token)) throw new SseError('auth', 'Auth token contains illegal characters');
+    h.set('Authorization', `${this.options.authScheme ?? 'Bearer'} ${token}`);
+    return h;
+  }
+
+  private onSseMessage(m: SseMessage, conn: SseConnection): void {
+    let data: unknown;
+    try {
+      data = this.parse(m);
+    } catch (e) {
+      this.bus.broadcast(BUS.LIFECYCLE, { type: 'error', error: new SseError('parse', `Invalid payload for "${m.event}": ${(e as Error).message}`).toJSON() });
+      return;
+    }
+    const wire: WireMessage = { event: m.event, data, id: m.id, lastEventId: conn.lastEventId };
+    this.bus.broadcast(BUS.MESSAGE, wire);
+  }
+
+  private parse(m: SseMessage): unknown {
+    const mode = this.options.parse ?? 'auto';
+    if (typeof mode === 'function') return mode(m.data, m.event);
+    if (mode === 'text') return m.data;
+    if (mode === 'json') return safeJsonParse(m.data);
+    try {
+      return safeJsonParse(m.data);
+    } catch {
+      return m.data;
+    }
+  }
+
+  // ─── every tab ────────────────────────────────────────────────────────────
+
+  private onWireMessage(m: WireMessage): void {
+    if (typeof m?.event !== 'string') return;
+    // Dedupe only on an id the event carried itself: events inherit nothing.
+    if (m.id !== undefined && !this.seen.add(m.id)) {
+      this.log.debug('[SharedSSE] dropped duplicate', m.id);
+      return;
+    }
+    if (m.lastEventId !== undefined) {
+      this._lastEventId = m.lastEventId;
+      this.cursorFromStorage = false;
+      this.store?.saveLastEventId(m.lastEventId); // debounced; every tab sees every event
+    }
+    const meta: EventMeta = { event: m.event, id: m.id, lastEventId: this._lastEventId };
+    this.subs.emit(m.event, m.data, meta);
+    this.subs.emit(LIFECYCLE.ANY, m.data, meta);
+  }
+
+  private onLifecycle(m: { type: string; state?: ConnectionState; error?: SerializedSseError; isLeader?: boolean; lastEventId?: string }): void {
+    switch (m.type) {
+      case 'state': {
+        if (!m.state) return;
+        if (m.lastEventId !== undefined) {
+          this._lastEventId = m.lastEventId;
+          this.cursorFromStorage = false;
+        }
+        this.remoteState = m.state;
+        const prev = this.prevState;
+        this.prevState = m.state;
+        if (prev === m.state) return;
+        this.subs.emit(LIFECYCLE.STATE, m.state);
+        if (m.state === 'connected') this.subs.emit(LIFECYCLE.CONNECT, undefined);
+        else if (prev === 'connected') this.subs.emit(LIFECYCLE.DISCONNECT, undefined);
+        if (m.state === 'reconnecting') this.subs.emit(LIFECYCLE.RECONNECTING, undefined);
+        if (m.state === 'failed') this.subs.emit(LIFECYCLE.RECONNECT_FAILED, this.lastErrorFromBus);
+        break;
+      }
+      case 'error':
+        this.lastErrorFromBus = SseError.from(m.error);
+        this.subs.emit(LIFECYCLE.ERROR, this.lastErrorFromBus);
+        break;
+      case 'leader':
+        this.subs.emit(LIFECYCLE.LEADER, m.isLeader);
+        break;
+    }
+  }
+  private lastErrorFromBus: SseError | undefined;
+
+  private applyToken(token: string | null, origin: boolean): void {
+    if (this.disposed) return;
+    this.runtimeToken = token;
+    if (origin) this.bus.publish(BUS.AUTH, { token });
+    if (token === null) {
+      // Logged out: a different user may log in next — never resume their cursor.
+      this.store?.clearToken();
+      this.store?.clearLastEventId();
+      this._lastEventId = undefined;
+      this.cursorFromStorage = false;
+    } else {
+      this.store?.saveToken(token); // no-op unless persist.token
+    }
+
+    const authed = token !== null;
+    if (authed !== this.lastAuth) {
+      this.lastAuth = authed;
+      this.subs.emit(LIFECYCLE.AUTH, authed);
+    }
+    if (!this.coordinator.isLeader) return;
+
+    if (token === null) {
+      this.conn?.stop();
+    } else if (this.conn) {
+      this.reconnectConn(); // new Authorization header (also leaves `paused`)
+    } else {
+      this.becomeLeader();
+    }
+  }
+
+  // ─── coordinator selection ────────────────────────────────────────────────
+
+  private createCoordinator(channel: string): Coordinator {
+    const mode = this.options.election ?? 'auto';
+    const locks = this.options.locks ?? (typeof navigator !== 'undefined' ? navigator.locks : undefined);
+    if (mode === 'locks' && !locks) {
+      throw new SseError('protocol', 'election:"locks" requires the Web Locks API (secure context)');
+    }
+    if (mode !== 'broadcast' && locks) {
+      this.log.debug('[SharedSSE] election: Web Locks');
+      return new LockCoordinator(this.bus, this.tabId, `${CHANNEL_PREFIX}-leader:${channel}`, {
+        locks,
+        leaderPingTimeout: this.options.leaderPingTimeout,
+      });
+    }
+    this.log.debug('[SharedSSE] election: BroadcastChannel');
+    return new TabCoordinator(this.bus, this.tabId, {
+      electionTimeout: this.options.electionTimeout,
+      heartbeatInterval: this.options.leaderHeartbeat,
+      leaderTimeout: this.options.leaderTimeout,
+      leaderPingTimeout: this.options.leaderPingTimeout,
+    });
+  }
+
+  // ─── pause when every tab is hidden (leader only) ─────────────────────────
+
+  /** Resume (leaving `paused`/`failed`/…) and re-arm the pause timer. */
+  private reconnectConn(): void {
+    this.pausing = false;
+    this.cancelPauseTimer();
+    this.conn?.reconnect();
+    this.schedulePause();
+  }
+
+  private announceVisibility(): void {
+    if (!this.vis || this.disposed) return;
+    this.bus.publish(BUS.VISIBILITY, { visible: !this.vis.hidden });
+  }
+
+  /** A DIFFERENT tab became visible/hidden. */
+  private onVisibilityAnnounce(visible: boolean): void {
+    if (!this.coordinator.isLeader || this.pauseMs === undefined) return;
+    if (visible) this.resumeFromPause();
+    else this.schedulePause();
+  }
+
+  private resumeFromPause(): void {
+    this.cancelPauseTimer();
+    if (this.conn?.state === 'paused') {
+      this.log.debug('[SharedSSE] a tab is visible — resuming');
+      this.pausing = false;
+      this.conn.resume();
+    }
+  }
+
+  private schedulePause(): void {
+    if (this.pauseMs === undefined || !this.vis || this.disposed) return;
+    if (!this.coordinator.isLeader || !this.conn || this.pauseTimer || !this.vis.hidden) return;
+    if (this.conn.state === 'paused' || this.conn.state === 'closed' || this.conn.state === 'failed') return;
+    this.pauseTimer = setTimeout(() => {
+      this.pauseTimer = null;
+      void this.tryPause();
+    }, this.pauseMs);
+  }
+
+  private cancelPauseTimer(): void {
+    if (this.pauseTimer) clearTimeout(this.pauseTimer);
+    this.pauseTimer = null;
+  }
+
+  /** Ask every tab "are you visible?"; pause only if nobody (incl. us) is. */
+  private async tryPause(): Promise<void> {
+    if (this.pausing || !this.coordinator.isLeader || !this.conn || !this.vis?.hidden || this.disposed) return;
+    this.pausing = true;
+    const replyId = generateId();
+    let anyVisible = false;
+    const off = this.bus.subscribe(busVisReply(replyId), () => {
+      anyVisible = true;
+    });
+    this.bus.publish(BUS.VIS_QUERY, { replyId });
+    await new Promise((r) => setTimeout(r, SSE_DEFAULTS.VISIBILITY_GATHER_TIMEOUT));
+    off();
+    this.pausing = false;
+
+    if (this.disposed || !this.coordinator.isLeader || !this.conn) return;
+    if (!this.vis.hidden) return; // we became visible while waiting
+    if (anyVisible) {
+      this.schedulePause(); // someone is watching; look again later (covers tabs that vanished silently)
+      return;
+    }
+    this.log.info('[SharedSSE] all tabs hidden — pausing stream');
+    this.pausing = true; // stays true while paused so we don't re-enter
+    this.conn.pause();
+  }
+
+  private installDomListeners(): void {
+    const signal = this.dom.signal;
+    if (this.vis) {
+      const off = this.vis.onChange(() => {
+        const active = !this.vis!.hidden;
+        this.subs.emit(LIFECYCLE.ACTIVE, active);
+        this.announceVisibility();
+        if (!active) this.store?.flush(); // mobile browsers may kill a hidden tab without `pagehide`
+        if (this.coordinator.isLeader && this.pauseMs !== undefined) {
+          if (active) this.resumeFromPause();
+          else this.schedulePause();
+        }
+        if (active && (this.options.recoverOnActivate ?? true)) void this.coordinator.verifyLeader();
+      });
+      signal.addEventListener('abort', off, { once: true });
+    }
+    if (typeof window !== 'undefined') {
+      // `pagehide` (not beforeunload): fires on mobile Safari, discard and bfcache.
+      window.addEventListener(
+        'pagehide',
+        (e: PageTransitionEvent) => {
+          this.store?.flush();
+          if (e.persisted) this.coordinator.abdicate(); // an open fetch stream blocks bfcache — drop it
+          else this[Symbol.dispose]();
+        },
+        { signal },
+      );
+      window.addEventListener(
+        'pageshow',
+        (e: PageTransitionEvent) => {
+          if (e.persisted && !this.disposed) void this.coordinator.elect();
+        },
+        { signal },
+      );
+    }
+  }
+
+  [Symbol.dispose](): void {
+    if (this.disposed) return;
+    // Tell the leader this tab no longer counts as "visible".
+    if (this.vis) this.bus.publish(BUS.VISIBILITY, { visible: false });
+    this.store?.dispose();
+    this.disposed = true;
+    this.dom.abort();
+    this.teardownConnection();
+    this.coordinator[Symbol.dispose](); // abdicates → another tab takes over
+    for (const off of this.cleanups) off();
+    this.cleanups.length = 0;
+    this.bus[Symbol.dispose]();
+    this.subs.clear();
+  }
+}
+
+function defaultVisibility(): PageVisibility | null {
+  if (typeof document === 'undefined') return null;
+  return {
+    get hidden() {
+      return document.hidden;
+    },
+    onChange(fn) {
+      document.addEventListener('visibilitychange', fn);
+      return () => document.removeEventListener('visibilitychange', fn);
+    },
+  };
+}

@@ -1,0 +1,177 @@
+# Shared SSE
+
+Share **one** Server-Sent Events connection across all browser tabs, with a hardened transport that fixes the well-known `EventSource` problems. Sibling of [`@gwakko/shared-websocket`](../shared-websocket): same leader election + BroadcastChannel fan-out, same React/Vue adapters. Zero runtime dependencies.
+
+```
+Tab 1 (Leader)         Tab 2 (Follower)      Tab 3 (Follower)
+┌─────────────┐        ┌──────────┐          ┌──────────┐
+│ fetch stream│        │          │          │          │
+│  ↕ server   │        │          │          │          │
+└──────┬──────┘        └────┬─────┘          └────┬─────┘
+       └──────── BroadcastChannel ─────────────────┘
+```
+
+The leader owns the stream. If it closes or dies, another tab takes over and **resumes from the shared `Last-Event-ID`**; replayed events are de-duplicated by id.
+
+## Quick start
+
+```ts
+import { SharedEventSource } from '@gwakko/shared-sse';
+
+type Events = { 'order.created': { id: string }; price: number };
+
+const sse = new SharedEventSource<Events>('/api/stream', {
+  auth: ({ refresh }) => getToken({ forceRefresh: refresh }), // → Authorization header, never the URL
+});
+
+sse.on('order.created', (o, meta) => render(o.id, meta.id));
+sse.onConnect(() => ui.online());
+sse.onReconnectFailed(() => ui.showRetry(() => sse.reconnect()));
+await sse.connect();
+
+for await (const p of sse.stream('price', signal)) chart.add(p);
+```
+
+React: `SharedEventSourceProvider`, `useSseEvent`, `useSseStatus`, `useSseLifecycle`, `useSseAuth` from `@gwakko/shared-sse/react`.
+Vue: `app.use(createSharedEventSource(url))`, then `useSseEvent`, `useSseStatus`, `useSseAuth` from `@gwakko/shared-sse/vue`.
+
+## What is fixed vs. native `EventSource`
+
+| Problem with `EventSource` | Here |
+|---|---|
+| **Cannot send headers** → tokens go in the URL (access logs, history, `Referer`, proxies) | `fetch` transport; `Authorization` header. URLs with `user:pass@` are rejected |
+| **Reconnects forever**, fixed delay, no backoff/jitter → hammers a down server, thundering herd | Exponential backoff + jitter, `reconnectMaxRetries` (default 10) → `failed` + `onReconnectFailed`, manual `reconnect()` |
+| **Tight loop** when a server accepts then closes at once (backoff would reset on every `open`) | Backoff resets only after `minUptime` (5 s) of a healthy stream |
+| **Inconsistent / silent failure** on non-200 or wrong content-type; no status code | Explicit policy: `204` stop, `401/403` refresh token once then fail, `408/425/429/5xx` retry (honours `Retry-After`), other `4xx` fatal, wrong `Content-Type` fatal. Errors carry `code` + `status` |
+| **Dead connections never detected** (proxy drop, laptop sleep, Wi-Fi switch) | Idle watchdog (`heartbeatTimeout`, default 60 s; `:` keep-alives count) |
+| **Ignores `navigator.onLine`** → retries burn while offline | `offline` state, paused retries, instant resume on `online`; a `failed` stream revives on `online` |
+| `retry:` honoured blindly (`retry: 99999999999` = stuck for years; `retry: 0` = flood) | Clamped to 100 ms … `reconnectMaxDelay` |
+| **6-connections-per-origin limit** (HTTP/1.1) exhausted by many tabs | One connection per origin/endpoint |
+| `Last-Event-ID` lost when the tab/leader changes → gaps or duplicates | Group-wide `lastEventId`, seeded into the new leader; duplicate ids dropped |
+| Duplicate connections from racing `connect()` / `reconnect()` | Single generation-guarded loop; stale callbacks ignored |
+| Open stream blocks **bfcache**, `beforeunload` unreliable | Leader abdicates on `pagehide`; re-elects on `pageshow` |
+| **Prototype pollution** via `JSON.parse` of server data | `__proto__` / `constructor` / `prototype` keys stripped |
+| **Unbounded buffering** (huge line/event, slow `stream()` consumer) | `maxEventSize` (fatal `protocol` error, not a retry loop); bounded `stream()` queue |
+| Mixed content / `javascript:` / `data:` / `file:` URLs, credentials sent cross-origin | Rejected at construction unless `allowInsecure` |
+| A throwing handler breaks the others | Handlers isolated; errors re-thrown async |
+| Leader election by heartbeat timers, which browsers **throttle in background tabs** (false "leader dead", 5 s failover gap, split-brain) | **Web Locks** election (default where available): the browser releases the lock the instant a tab dies, next tab leads immediately, never two leaders |
+| Hidden tabs keep a stream (and a server connection) open all day | `pauseWhenHidden`: stream closed when **every** tab is hidden, reopened from `Last-Event-ID` when any becomes visible |
+| Zombie leader / **election stampede on a down server** | A *retrying* leader still answers health pings, so followers don't take over and re-hammer the server |
+
+## Storage providers (injectable persistence)
+
+The library never touches `sessionStorage` / `localStorage` / `document.cookie` itself. Persistence goes
+through a `StorageProvider` you inject, exactly like `fetch`, `locks` and `pageVisibility`:
+
+```ts
+import { SharedEventSource, webStorage, cookieStorage, prefixedStorage } from '@gwakko/shared-sse';
+
+new SharedEventSource('/api/stream', {
+  storage: webStorage('session'),            // or webStorage('local') / cookieStorage() / your own
+  persist: { scope: user.id },               // optional: keep users' cursors apart
+});
+```
+
+```ts
+interface StorageProvider {                  // sync OR async — IndexedDB, native bridge, encrypted store…
+  get(key: string): string | null | undefined | Promise<string | null | undefined>;
+  set(key: string, value: string): void | Promise<void>;
+  remove(key: string): void | Promise<void>;
+}
+```
+
+| Provider | Notes |
+|---|---|
+| `webStorage('session')` | per tab, cleared on close — the right default for a resume cursor (every tab receives every event, so each keeps its own up to date) |
+| `webStorage('local')` | shared by all tabs, survives restarts |
+| `cookieStorage({ maxAge, sameSite, secure, … })` | sent on **every** request, readable by scripts (no `HttpOnly` from JS), values > ~3.5 KB are skipped |
+| `memoryStorage()` / `noopStorage()` | tests / SSR / explicitly off |
+| `prefixedStorage(p, 'app:')` | namespacing wrapper |
+
+All built-ins degrade to memory when the browser blocks storage (sandboxed iframes, Safari private mode, quota).
+
+**What is stored** (`persist` options):
+
+| | default | |
+|---|---|---|
+| `lastEventId` | on | when the page that becomes **leader** after a reload (a lone tab, or the whole group reloading) resumes from the last id instead of starting blind. A reloaded *follower* joins a live stream and only sees new events — the group already shares the cursor between tabs while it lives. Writes are debounced (`interval`, 1 s) and flushed on `pagehide` / when the tab is hidden |
+| `maxAge` | 5 min | older cursors are ignored — servers keep a bounded replay buffer |
+| `scope` | – | e.g. the user id: another login can't resume someone else's cursor. Hashed in the key |
+| `token` | **off** | persists the token given to `authenticate()`. Anything in storage is readable by every script on the page; prefer the `auth()` callback reading the session from where you already keep it |
+
+Safety properties: stored values are treated as **untrusted** (versioned record, length/control-character
+checks → a tampered `1\r\nX-Evil: 1` cursor cannot inject a header; bad records are deleted); a slow async
+provider delays `connect()` by at most 1 s; a throwing/rejecting provider never affects the stream;
+`deauthenticate()` wipes the cursor and token (logout must not resume as the next user); a live cursor from
+the group always beats a stored one.
+
+> Tokens are not tied to storage at all by default: `auth: () => readCookieOrAnything()` already lets you source
+> them from cookies or any service. Providers are for *persisting state*, `auth()` is for *obtaining credentials*.
+
+## Reference servers
+
+Node.js, Go and PHP servers implementing the full server checklist, plus a contract test and a two-tab demo page: see [`examples/`](examples/README.md).
+
+## Options (most used)
+
+| Option | Default | |
+|---|---|---|
+| `auth(ctx)` / `authScheme` | – / `Bearer` | token provider; `ctx.refresh` is `true` after a 401/403 |
+| `headers` | – | static or `({refresh}) => HeadersInit` |
+| `credentials` | `same-origin` | `include` for cross-origin cookies needs `allowInsecure` |
+| `reconnectBaseDelay` / `reconnectMaxDelay` | 1000 / 30000 | |
+| `reconnectMaxRetries` | 10 | `Infinity` = never give up |
+| `minUptime` | 5000 | uptime that counts as healthy |
+| `heartbeatTimeout` | 60000 | 0 = off; **make the server send `:` keep-alives** |
+| `maxEventSize` | 1 MiB | |
+| `parse` | `auto` | `auto` / `json` / `text` / `(data, event) => value` |
+| `dedupeWindow` | 256 | recent ids kept; 0 = off |
+| `election` | `auto` | `auto` = Web Locks if available, else BroadcastChannel · `locks` · `broadcast` |
+| `pauseWhenHidden` | off | ms all tabs must stay hidden before the stream is closed (try 30 000 – 300 000) |
+| `pageVisibility` | `document` | `{ hidden, onChange(fn) }` override for Electron / tests |
+| `storage` / `persist` | none | injectable persistence, see below |
+| `fetch` / `locks` | globals | inject for tests, polyfills, native runtimes |
+| `method` / `body` | GET | POST streams (e.g. LLM APIs) work too |
+
+## Server checklist
+
+- Send `id:` on events you want resumable, and honour `Last-Event-ID` (replay from the next id).
+- Send a `: keep-alive` comment every 15–30 s (nginx `proxy_read_timeout` defaults to 60 s).
+- `Content-Type: text/event-stream`, `Cache-Control: no-cache`, and disable proxy buffering (`X-Accel-Buffering: no`; don't gzip-buffer the stream).
+- Use `204` to tell clients to stop; `429/503` + `Retry-After` to shed load.
+- HTTP/2 or HTTP/3 removes the per-origin connection limit, but one stream per tab is still wasteful — that is what this library avoids.
+
+## Leader election: Web Locks vs BroadcastChannel
+
+`election: 'auto'` (default) uses `navigator.locks` (secure contexts, all current browsers) and falls back to the heartbeat/BroadcastChannel election otherwise. Everything else (fan-out, handover, de-dup) is identical.
+
+| | Web Locks | BroadcastChannel |
+|---|---|---|
+| Leader crashes / tab killed | next tab leads **immediately** | up to `leaderTimeout` (5 s) |
+| Background-tab timer throttling | irrelevant (no timers) | can cause false takeovers (mitigated by ping) |
+| Two leaders at once | impossible | prevented by tie-break, not guaranteed |
+| Frozen tab still holding the lock | `verifyLeader()` pings, then **steals** the lock when the tab becomes visible | heartbeat timeout |
+| bfcache | Chrome may refuse bfcache for a page that holds a lock; the leader releases on `pagehide`. Use `election: 'broadcast'` if bfcache matters more | leader abdicates on `pagehide` |
+
+## Pausing in the background
+
+```ts
+new SharedEventSource('/api/stream', { pauseWhenHidden: 60_000 });
+```
+
+- Leader-only logic: when the leader's tab is hidden it waits `pauseWhenHidden`, then asks every tab "are you visible?" (150 ms window). Only if nobody answers is the stream closed → state `paused`. A new leader that has never heard from the others asks first, so it cannot pause a stream someone is watching.
+- Any tab becoming visible (or `reconnect()` / `authenticate()`) resumes it from `Last-Event-ID`; followers see `paused` → `connecting` → `connected` through `onStateChange` / `useSseStatus`.
+- A paused leader still answers health pings, so it is not "taken over".
+- **Your server must replay events after `Last-Event-ID`**, otherwise whatever happened while paused is lost. Events without ids are always lost across a pause.
+- A visible tab that crashes without saying goodbye is detected by the next query (re-checked every `pauseWhenHidden`).
+
+## Notes & limits
+
+- Events without `id:` cannot be resumed or de-duplicated across a leader handover (small gap possible). Send ids.
+- Runtime tokens (`authenticate()`) are kept **in memory** and shared with other tabs over a same-origin BroadcastChannel so any tab can become leader. Anything able to run script on your origin can already read them from storage; don't use this for cross-origin isolation.
+- Without `BroadcastChannel` (very old browsers) each tab degrades to its own connection instead of crashing.
+- Test with `npm test` (parser, transport policy, tab sharing, and a real-HTTP-server suite).
+
+## Ideas for further hardening (not implemented)
+
+SharedWorker transport, server-side topic subscriptions, token-expiry-aware proactive refresh, metrics hooks, persisted `lastEventId`, real-browser e2e tests (Playwright).

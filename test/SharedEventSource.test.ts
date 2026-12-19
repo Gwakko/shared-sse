@@ -1,0 +1,440 @@
+import { describe, it, expect, afterEach, vi } from 'vitest';
+import { SharedEventSource } from '../src/SharedEventSource';
+import type { SharedEventSourceOptions } from '../src/types';
+import { scriptedFetch, sseResponse, statusResponse, type FetchStep } from './helpers';
+
+const URL_ = 'https://api.example.com/stream';
+const open: SharedEventSource<any>[] = [];
+let n = 0;
+
+/** Each test gets its own channel so parallel files/tests never elect together. */
+function tab<T extends Record<string, unknown> = Record<string, unknown>>(
+  steps: FetchStep[] | ReturnType<typeof scriptedFetch>,
+  opts: SharedEventSourceOptions<T> = {},
+  channel = `t${++n}`,
+) {
+  const f = Array.isArray(steps) ? scriptedFetch(steps) : steps;
+  const sse = new SharedEventSource<T>(URL_, {
+    fetch: f.fn,
+    channelName: channel,
+    election: 'broadcast',
+    electionTimeout: 30,
+    leaderHeartbeat: 50,
+    leaderTimeout: 200,
+    leaderPingTimeout: 60,
+    reconnectBaseDelay: 20,
+    ...opts,
+  });
+  open.push(sse);
+  return { sse, f };
+}
+
+const until = (fn: () => void) => vi.waitFor(fn, { timeout: 2000, interval: 10 });
+
+afterEach(() => {
+  while (open.length) open.pop()![Symbol.dispose]();
+});
+
+describe('SharedEventSource — sharing', () => {
+  it('opens ONE connection for many tabs and fans events out to all', async () => {
+    const s = sseResponse();
+    const f = scriptedFetch([s]);
+    const ch = 'share-1';
+    const a = tab(f, {}, ch).sse;
+    await a.connect(); // a wins the election
+    const b = tab(f, {}, ch).sse;
+    const c = tab(f, {}, ch).sse;
+    await Promise.all([b.connect(), c.connect()]);
+
+    expect(a.tabRole).toBe('leader');
+    expect(b.tabRole).toBe('follower');
+    expect(c.tabRole).toBe('follower');
+
+    const got: Record<string, unknown[]> = { a: [], b: [], c: [] };
+    a.on('order', (d) => got.a!.push(d));
+    b.on('order', (d) => got.b!.push(d));
+    c.on('order', (d) => got.c!.push(d));
+
+    await until(() => expect(a.state).toBe('connected'));
+    s.push('event: order\nid: 1\ndata: {"id":"A1"}\n\n');
+    await until(() => {
+      expect(got.a).toEqual([{ id: 'A1' }]);
+      expect(got.b).toEqual([{ id: 'A1' }]);
+      expect(got.c).toEqual([{ id: 'A1' }]);
+    });
+    expect(f.mock).toHaveBeenCalledTimes(1);
+  });
+
+  it('passes event meta and supports onAny / once / off', async () => {
+    const s = sseResponse();
+    const { sse } = tab([s]);
+    await sse.connect();
+    const metas: unknown[] = [];
+    const any: string[] = [];
+    const once = vi.fn();
+    sse.on('x', (_d, m) => metas.push(m));
+    sse.onAny((_d, m) => any.push(m.event));
+    sse.once('x', once);
+    await until(() => expect(sse.connected).toBe(true));
+    s.push('event: x\nid: 5\ndata: 1\n\nevent: x\nid: 6\ndata: 2\n\nevent: y\ndata: 3\n\n');
+    await until(() => expect(any).toEqual(['x', 'x', 'y']));
+    expect(once).toHaveBeenCalledTimes(1);
+    expect(metas[0]).toMatchObject({ event: 'x', id: '5' });
+    expect(sse.lastEventId).toBe('6');
+  });
+
+  it('parses JSON by default, falls back to text, honours parse modes', async () => {
+    const s = sseResponse();
+    const { sse } = tab([s]);
+    await sse.connect();
+    const out: unknown[] = [];
+    sse.onAny((d) => out.push(d));
+    await until(() => expect(sse.connected).toBe(true));
+    s.push('data: {"a":1}\n\ndata: plain text\n\ndata: 42\n\n');
+    await until(() => expect(out).toEqual([{ a: 1 }, 'plain text', 42]));
+
+    const s2 = sseResponse();
+    const t2 = tab([s2], { parse: 'text' }).sse;
+    await t2.connect();
+    const out2: unknown[] = [];
+    t2.onAny((d) => out2.push(d));
+    await until(() => expect(t2.connected).toBe(true));
+    s2.push('data: {"a":1}\n\n');
+    await until(() => expect(out2).toEqual(['{"a":1}']));
+  });
+
+  it('parse:"json" reports bad payloads via onError and skips the event', async () => {
+    const s = sseResponse();
+    const { sse } = tab([s], { parse: 'json' });
+    await sse.connect();
+    const out: unknown[] = [];
+    const errs: string[] = [];
+    sse.onAny((d) => out.push(d));
+    sse.onError((e) => errs.push(e.code));
+    await until(() => expect(sse.connected).toBe(true));
+    s.push('data: {oops\n\ndata: {"ok":true}\n\n');
+    await until(() => expect(out).toEqual([{ ok: true }]));
+    expect(errs).toContain('parse');
+  });
+
+  it('strips __proto__ from server JSON', async () => {
+    const s = sseResponse();
+    const { sse } = tab([s]);
+    await sse.connect();
+    let got: any;
+    sse.on('message', (d) => (got = d));
+    await until(() => expect(sse.connected).toBe(true));
+    s.push('data: {"__proto__":{"polluted":1},"v":1}\n\n');
+    await until(() => expect(got).toBeDefined());
+    expect(got.v).toBe(1);
+    expect(got.polluted).toBeUndefined();
+    expect(({} as any).polluted).toBeUndefined();
+  });
+
+  it('two different URLs do not share an election', async () => {
+    const f1 = scriptedFetch([sseResponse()]);
+    const f2 = scriptedFetch([sseResponse()]);
+    const a = new SharedEventSource('https://api.example.com/one', { fetch: f1.fn, election: 'broadcast', electionTimeout: 30 });
+    const b = new SharedEventSource('https://api.example.com/two', { fetch: f2.fn, election: 'broadcast', electionTimeout: 30 });
+    open.push(a, b);
+    await Promise.all([a.connect(), b.connect()]);
+    expect(a.tabRole).toBe('leader');
+    expect(b.tabRole).toBe('leader');
+  });
+});
+
+describe('SharedEventSource — leader handover', () => {
+  it('a follower takes over when the leader closes and resumes from Last-Event-ID without duplicates', async () => {
+    const s1 = sseResponse();
+    const s2 = sseResponse();
+    const f = scriptedFetch([s1, s2]);
+    const ch = 'handover-1';
+    const a = tab(f, {}, ch).sse;
+    await a.connect();
+    const b = tab(f, {}, ch).sse;
+    await b.connect();
+
+    const got: unknown[] = [];
+    b.on('m', (d) => got.push(d));
+    await until(() => expect(a.connected).toBe(true));
+    s1.push('event: m\nid: 10\ndata: 1\n\nevent: m\nid: 11\ndata: 2\n\n');
+    await until(() => expect(got).toEqual([1, 2]));
+
+    a.disconnect(); // leader leaves → abdicate → b elects
+    await until(() => expect(b.tabRole).toBe('leader'));
+    await until(() => expect(f.calls).toHaveLength(2));
+    expect(f.calls[1]!.headers.get('last-event-id')).toBe('11');
+
+    // New server replays inclusively (id 11 again) + a fresh event.
+    await until(() => expect(b.connected).toBe(true));
+    s2.push('event: m\nid: 11\ndata: 2\n\nevent: m\nid: 12\ndata: 3\n\n');
+    await until(() => expect(got).toEqual([1, 2, 3])); // 11 was de-duplicated
+  });
+
+  it('does not stampede a dead server: only the leader retries, followers stay put', async () => {
+    const f = scriptedFetch([new Error('down')]);
+    const ch = 'storm-1';
+    const a = tab(f, { reconnectBaseDelay: 100, reconnectMaxRetries: 3 }, ch).sse;
+    await a.connect();
+    const b = tab(f, { reconnectBaseDelay: 100, reconnectMaxRetries: 3 }, ch).sse;
+    const c = tab(f, { reconnectBaseDelay: 100, reconnectMaxRetries: 3 }, ch).sse;
+    await Promise.all([b.connect(), c.connect()]);
+    await until(() => expect(a.state).toBe('failed'));
+    // initial + 3 retries, from ONE tab only — followers did not take over a "reconnecting" leader
+    expect(f.calls).toHaveLength(4);
+    await new Promise((r) => setTimeout(r, 600)); // several leaderTimeouts
+    expect(f.calls).toHaveLength(4);
+    expect(a.tabRole).toBe('leader');
+  });
+});
+
+describe('SharedEventSource — lifecycle & state', () => {
+  it('fires connect / disconnect / reconnecting / failed in follower tabs too', async () => {
+    const s1 = sseResponse();
+    const f = scriptedFetch([s1, new Error('down')]);
+    const ch = 'life-1';
+    const a = tab(f, { reconnectMaxRetries: 1 }, ch).sse;
+    await a.connect();
+    const b = tab(f, { reconnectMaxRetries: 1 }, ch).sse;
+
+    // Hooks registered BEFORE connect() — a late joiner still sees idle → connected.
+    const log: string[] = [];
+    b.onConnect(() => log.push('connect'));
+    b.onDisconnect(() => log.push('disconnect'));
+    b.onReconnecting(() => log.push('reconnecting'));
+    b.onReconnectFailed((e) => log.push(`failed:${e?.code}`));
+    await b.connect();
+
+    await until(() => expect(log).toContain('connect'));
+    s1.close();
+    await until(() => expect(log).toContain('failed:retries-exhausted'));
+    expect(log[0]).toBe('connect');
+    expect(log).toContain('disconnect');
+    expect(log).toContain('reconnecting');
+  });
+
+  it('a tab opened after the group gave up asks the leader to retry (server may be back)', async () => {
+    const live = sseResponse();
+    const f = scriptedFetch([new Error('down'), new Error('down'), live]); // 2 failures, then the server is back
+    const ch = 'late-failed';
+    const a = tab(f, { reconnectMaxRetries: 1 }, ch).sse;
+    await a.connect();
+    await until(() => expect(a.state).toBe('failed'));
+    expect(f.calls).toHaveLength(2);
+
+    const b = tab(f, { reconnectMaxRetries: 1 }, ch).sse;
+    await b.connect(); // joining is the trigger
+    await until(() => expect(a.state).toBe('connected'));
+    await until(() => expect(b.state).toBe('connected'));
+    expect(f.calls).toHaveLength(3);
+    expect(a.tabRole).toBe('leader');
+  });
+
+  it('...but joining tabs do not storm a server that is still down (one attempt each)', async () => {
+    const f = scriptedFetch([new Error('down')]);
+    const ch = 'late-failed-2';
+    const a = tab(f, { reconnectMaxRetries: 0 }, ch).sse;
+    await a.connect();
+    await until(() => expect(a.state).toBe('failed'));
+    const before = f.calls.length;
+    const b = tab(f, { reconnectMaxRetries: 0 }, ch).sse;
+    await b.connect();
+    await until(() => expect(f.calls.length).toBe(before + 1));
+    await new Promise((r) => setTimeout(r, 300));
+    expect(f.calls.length).toBe(before + 1);
+    expect(a.state).toBe('failed');
+  });
+
+  it('a tab opened later learns the current state (late joiner)', async () => {
+    const s = sseResponse();
+    const f = scriptedFetch([s]);
+    const ch = 'late-1';
+    const a = tab(f, {}, ch).sse;
+    await a.connect();
+    await until(() => expect(a.connected).toBe(true));
+    const b = tab(f, {}, ch).sse;
+    await b.connect();
+    await until(() => expect(b.state).toBe('connected'));
+    expect(b.connected).toBe(true);
+  });
+
+  it('manual reconnect() from a follower makes the leader reconnect', async () => {
+    const s1 = sseResponse();
+    const s2 = sseResponse();
+    const f = scriptedFetch([s1, s2]);
+    const ch = 'rc-1';
+    const a = tab(f, {}, ch).sse;
+    await a.connect();
+    const b = tab(f, {}, ch).sse;
+    await b.connect();
+    await until(() => expect(a.connected).toBe(true));
+    b.reconnect();
+    await until(() => expect(f.calls).toHaveLength(2));
+  });
+
+  it('cross-tab sync works without the server', async () => {
+    const ch = 'sync-1';
+    const a = tab([sseResponse()], {}, ch).sse;
+    const b = tab([sseResponse()], {}, ch).sse;
+    await Promise.all([a.connect(), b.connect()]);
+    const seen: unknown[] = [];
+    b.onSync('cart', (v) => seen.push(v));
+    a.sync('cart', { n: 2 });
+    await until(() => expect(seen).toEqual([{ n: 2 }]));
+    expect(b.getSync('cart')).toEqual({ n: 2 });
+  });
+
+  it('stream() yields events and ends on abort; its buffer is bounded', async () => {
+    const s = sseResponse();
+    const { sse } = tab([s], { streamBuffer: 3 });
+    await sse.connect();
+    await until(() => expect(sse.connected).toBe(true));
+    const ac = new AbortController();
+    const it = sse.stream('tick', ac.signal);
+    const first = it.next();
+    s.push('event: tick\ndata: 1\n\n');
+    expect((await first).value).toBe(1);
+
+    // Flood while the consumer is not pulling.
+    s.push([2, 3, 4, 5, 6].map((i) => `event: tick\ndata: ${i}\n\n`).join(''));
+    await new Promise((r) => setTimeout(r, 100));
+    const next = await it.next();
+    expect(next.value).toBe(4); // oldest (2,3) dropped, capped at 3
+    ac.abort();
+    await it.return(undefined);
+  });
+});
+
+describe('SharedEventSource — auth', () => {
+  it('sends the token as an Authorization header, never in the URL', async () => {
+    const { sse, f } = tab([sseResponse()], { auth: () => 'tok123' });
+    await sse.connect();
+    await until(() => expect(f.calls).toHaveLength(1));
+    expect(f.calls[0]!.headers.get('authorization')).toBe('Bearer tok123');
+    expect(f.calls[0]!.url).toBe(URL_);
+    expect(f.calls[0]!.url).not.toContain('tok123');
+  });
+
+  it('custom scheme and static headers', async () => {
+    const { sse, f } = tab([sseResponse()], { auth: () => 't', authScheme: 'Token', headers: { 'X-Tenant': 'acme' } });
+    await sse.connect();
+    await until(() => expect(f.calls).toHaveLength(1));
+    expect(f.calls[0]!.headers.get('authorization')).toBe('Token t');
+    expect(f.calls[0]!.headers.get('x-tenant')).toBe('acme');
+  });
+
+  it('401 → calls auth({refresh:true}) once, retries with the new token', async () => {
+    const auth = vi.fn(({ refresh }: { refresh: boolean }) => (refresh ? 'fresh' : 'stale'));
+    const { sse, f } = tab([statusResponse(401), sseResponse()], { auth });
+    await sse.connect();
+    await until(() => expect(sse.connected).toBe(true));
+    expect(f.calls.map((c) => c.headers.get('authorization'))).toEqual(['Bearer stale', 'Bearer fresh']);
+  });
+
+  it('persistent 401 → failed with an auth error, no retry loop', async () => {
+    const { sse, f } = tab([statusResponse(401)], { auth: () => 'bad' });
+    const errs: string[] = [];
+    sse.onError((e) => errs.push(e.code));
+    await sse.connect();
+    await until(() => expect(sse.state).toBe('failed'));
+    await new Promise((r) => setTimeout(r, 200));
+    expect(f.calls).toHaveLength(2);
+    expect(errs).toContain('auth');
+  });
+
+  it('auth() returning nothing → no request is sent', async () => {
+    const { sse, f } = tab([sseResponse()], { auth: () => null });
+    await sse.connect();
+    await until(() => expect(sse.state).toBe('failed'));
+    expect(f.calls).toHaveLength(0);
+  });
+
+  it('rejects a token containing control characters (header injection)', async () => {
+    const { sse, f } = tab([sseResponse()], { auth: () => 'a\r\nX-Evil: 1' });
+    await sse.connect();
+    await until(() => expect(sse.state).toBe('failed'));
+    expect(f.calls).toHaveLength(0);
+  });
+
+  it('authenticate()/deauthenticate() switch credentials at runtime across tabs', async () => {
+    const s1 = sseResponse();
+    const s2 = sseResponse();
+    const f = scriptedFetch([s1, s2]);
+    const ch = 'auth-rt';
+    const a = tab(f, { auth: () => 'initial' }, ch).sse;
+    await a.connect();
+    const b = tab(f, { auth: () => 'initial' }, ch).sse;
+    await b.connect();
+    await until(() => expect(a.connected).toBe(true));
+
+    const changes: boolean[] = [];
+    b.onAuthChange((v) => changes.push(v));
+    b.deauthenticate(); // follower logs out → leader closes the stream
+    await until(() => expect(a.state).toBe('closed'));
+    expect(a.isAuthenticated).toBe(false);
+    expect(changes).toEqual([false]);
+
+    b.authenticate('rotated');
+    await until(() => expect(f.calls).toHaveLength(2));
+    expect(f.calls[1]!.headers.get('authorization')).toBe('Bearer rotated');
+    await until(() => expect(a.connected).toBe(true));
+    expect(changes).toEqual([false, true]);
+  });
+});
+
+describe('SharedEventSource — safety', () => {
+  it('rejects unsafe URLs at construction', () => {
+    expect(() => new SharedEventSource('javascript:alert(1)')).toThrow();
+    expect(() => new SharedEventSource('http://api.example.com/s')).toThrow(/plain http/);
+    expect(() => new SharedEventSource('https://u:p@api.example.com/s')).toThrow(/credentials/);
+  });
+
+  it('does not put the URL (which may contain a query) into the channel name', async () => {
+    const names: string[] = [];
+    const Orig = globalThis.BroadcastChannel;
+    vi.stubGlobal(
+      'BroadcastChannel',
+      class extends Orig {
+        constructor(name: string) {
+          super(name);
+          names.push(name);
+        }
+      },
+    );
+    try {
+      const sse = new SharedEventSource('https://api.example.com/s?room=secret', { fetch: scriptedFetch([sseResponse()]).fn });
+      open.push(sse);
+      expect(names[0]).toMatch(/^shared-sse:[a-z0-9]+$/);
+      expect(names[0]).not.toContain('secret');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('a throwing handler does not stop other handlers', async () => {
+    const s = sseResponse();
+    const { sse } = tab([s]);
+    await sse.connect();
+    const ok = vi.fn();
+    const onErr = vi.fn();
+    process.once('uncaughtException', onErr);
+    sse.on('m', () => {
+      throw new Error('bad handler');
+    });
+    sse.on('m', ok);
+    await until(() => expect(sse.connected).toBe(true));
+    s.push('event: m\ndata: 1\n\n');
+    await until(() => expect(ok).toHaveBeenCalledTimes(1));
+    await until(() => expect(onErr).toHaveBeenCalled());
+  });
+
+  it('dispose closes the stream and is idempotent', async () => {
+    const s = sseResponse();
+    const { sse } = tab([s]);
+    await sse.connect();
+    await until(() => expect(sse.connected).toBe(true));
+    sse.disconnect();
+    sse.disconnect();
+    expect(s.cancelled).toBe(true);
+  });
+});

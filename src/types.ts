@@ -1,0 +1,173 @@
+import type { SseError } from './errors';
+import type { PersistOptions } from './persistence';
+import type { StorageProvider } from './storage';
+
+export type Unsubscribe = () => void;
+export type TabRole = 'leader' | 'follower';
+export type EventMap = Record<string, unknown>;
+
+/**
+ * - `idle`        not started
+ * - `connecting`  first attempt in flight
+ * - `connected`   stream open
+ * - `reconnecting` backing off / retrying after a drop
+ * - `offline`     browser offline — paused, NOT burning retries
+ * - `failed`      gave up (retries exhausted or fatal error); needs `reconnect()`
+ * - `closed`      stopped on purpose (server 204, disconnect, deauthenticate)
+ * - `paused`      every tab is hidden for longer than `pauseWhenHidden`; the stream is
+ *                 closed and resumes (from `Last-Event-ID`) when any tab becomes visible
+ */
+export type ConnectionState =
+  | 'idle'
+  | 'connecting'
+  | 'connected'
+  | 'reconnecting'
+  | 'offline'
+  | 'failed'
+  | 'closed'
+  | 'paused';
+
+/** One dispatched SSE event as parsed from the wire. */
+export interface SseMessage {
+  /** `event:` field, or `"message"`. */
+  event: string;
+  /** Raw `data:` payload (lines joined with `\n`). */
+  data: string;
+  /** `id:` set by THIS event block, if any. */
+  id?: string;
+}
+
+/** Metadata passed as the 2nd argument to event handlers. */
+export interface EventMeta {
+  event: string;
+  /** `id:` of this event, if the server sent one. */
+  id?: string;
+  /** Last event id seen by the group at the time of delivery. */
+  lastEventId?: string;
+}
+
+export type EventHandler<T = unknown> = (data: T, meta: EventMeta) => void;
+
+export interface Logger {
+  debug(...args: unknown[]): void;
+  info(...args: unknown[]): void;
+  warn(...args: unknown[]): void;
+  error(...args: unknown[]): void;
+}
+
+export interface BusMessage {
+  id: string;
+  source: string;
+  topic: string;
+  type: 'publish' | 'broadcast' | 'request' | 'response';
+  data: unknown;
+  timestamp: number;
+}
+
+/** Page visibility source. Defaults to `document`; override for workers/Electron/tests. */
+export interface PageVisibility {
+  readonly hidden: boolean;
+  onChange(fn: () => void): Unsubscribe;
+}
+
+export type HeadersResolver = (ctx: { refresh: boolean }) => HeadersInit | Promise<HeadersInit>;
+
+/** Options for the low-level fetch transport ({@link SseConnection}). */
+export interface SseConnectionOptions {
+  method?: string;
+  body?: BodyInit | null;
+  /** Static headers or a resolver called before EVERY (re)connect — use it so refreshed tokens are picked up. */
+  headers?: HeadersInit | HeadersResolver;
+  /** `same-origin` (default). Use `include` only for trusted cross-origin endpoints. */
+  credentials?: RequestCredentials;
+  /** Inject for tests / polyfills. Defaults to global `fetch`. */
+  fetch?: typeof fetch;
+  /** Seed `Last-Event-ID` (resume after leader handover / page reload). */
+  lastEventId?: string;
+  reconnect?: boolean;
+  reconnectBaseDelay?: number;
+  reconnectMaxDelay?: number;
+  /** Consecutive failures before giving up (default 10; `Infinity` = never). */
+  reconnectMaxRetries?: number;
+  /** Uptime required to reset backoff (default 5000 ms). */
+  minUptime?: number;
+  /** Idle watchdog in ms; 0 disables (default 60000). */
+  heartbeatTimeout?: number;
+  /** Max size of one line/event (default 1 MiB). */
+  maxEventSize?: number;
+  /** Treat 401/403 as "refresh once, then fail" (needs a headers resolver). */
+  retryAuthOnce?: boolean;
+  logger?: Logger;
+}
+
+export interface SharedEventSourceOptions<TEvents extends EventMap = EventMap>
+  extends Omit<SseConnectionOptions, 'headers' | 'lastEventId' | 'retryAuthOnce' | 'logger'> {
+  /** Extra headers (static or resolver). `Authorization` is added from `auth`. */
+  headers?: HeadersInit | HeadersResolver;
+  /**
+   * Token provider. Sent as `Authorization: <authScheme> <token>` — NEVER in the
+   * URL (URLs leak into logs, history and Referer). Called with
+   * `{ refresh: true }` after a 401/403 so you can mint a fresh token; return
+   * a falsy value to stop retrying.
+   */
+  auth?: (ctx: { refresh: boolean }) => string | null | undefined | Promise<string | null | undefined>;
+  /** Default `Bearer`. */
+  authScheme?: string;
+  /**
+   * How to turn `data:` into a value. `auto` (default): JSON when it parses,
+   * otherwise the raw string. `json`: JSON only (parse failures → onError and
+   * the event is skipped). `text`: raw string. Or a custom function.
+   */
+  parse?: 'auto' | 'json' | 'text' | ((data: string, event: string) => unknown);
+  /**
+   * Allow `http:` URLs to non-loopback hosts from an `https:` page, and
+   * cross-origin URLs together with `credentials: 'include'`. Default false.
+   */
+  allowInsecure?: boolean;
+  /** Override the BroadcastChannel name (default: derived from the URL). */
+  channelName?: string;
+  /** Recent ids remembered to drop duplicates after a leader handover (default 256, 0 = off). */
+  dedupeWindow?: number;
+  /** Max un-consumed items buffered per `stream()` (default 1000). */
+  streamBuffer?: number;
+  /**
+   * Leader election strategy.
+   *  - `auto` (default): Web Locks when available (secure contexts), else BroadcastChannel.
+   *  - `locks`: Web Locks only (throws if unavailable).
+   *  - `broadcast`: heartbeat-based election over BroadcastChannel.
+   * Web Locks releases leadership automatically when a tab crashes or is
+   * killed, with no heartbeat timers (which browsers throttle in background tabs).
+   */
+  election?: 'auto' | 'locks' | 'broadcast';
+  /** Inject a LockManager (tests / polyfills). Defaults to `navigator.locks`. */
+  locks?: LockManager;
+  /**
+   * Close the stream when EVERY tab of this endpoint has been hidden for this
+   * many ms; reopen as soon as any tab is visible, resuming from
+   * `Last-Event-ID` (the server must replay missed events). Saves battery and
+   * server connections. Off by default; sensible values: 30_000 – 300_000.
+   */
+  pauseWhenHidden?: number;
+  /**
+   * Where to persist state across page reloads. Inject any provider:
+   * `webStorage('session')`, `webStorage('local')`, `cookieStorage()`, your own
+   * IndexedDB / native / encrypted store. Omit → nothing is ever persisted.
+   * See {@link PersistOptions} for what is stored (resume cursor by default).
+   */
+  storage?: StorageProvider;
+  persist?: PersistOptions;
+  /** Override visibility detection (default: `document.hidden` / `visibilitychange`). */
+  pageVisibility?: PageVisibility;
+  electionTimeout?: number;
+  leaderHeartbeat?: number;
+  leaderTimeout?: number;
+  leaderPingTimeout?: number;
+  /** Re-verify the leader when a tab becomes visible (default true). */
+  recoverOnActivate?: boolean;
+  debug?: boolean;
+  logger?: Logger;
+  /** Phantom field that carries the event map type. */
+  readonly __events?: TEvents;
+}
+
+export type { SseError };

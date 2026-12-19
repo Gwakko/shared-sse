@@ -1,0 +1,79 @@
+import { inject, onScopeDispose, readonly, ref, shallowRef, type App, type InjectionKey, type Ref } from 'vue';
+import { SharedEventSource } from '../../SharedEventSource';
+import type { ConnectionState, EventMap, EventMeta, SharedEventSourceOptions, TabRole } from '../../types';
+
+const KEY: InjectionKey<SharedEventSource> = Symbol('shared-sse');
+
+/**
+ * Vue plugin — one SharedEventSource per app.
+ *
+ * @example
+ * app.use(createSharedEventSource('/api/stream', { auth: () => token }));
+ */
+export function createSharedEventSource(url: string, options?: SharedEventSourceOptions) {
+  return {
+    install(app: App) {
+      const sse = new SharedEventSource(url, options);
+      void sse.connect();
+      app.provide(KEY, sse);
+      const unmount = app.unmount.bind(app);
+      app.unmount = () => {
+        sse[Symbol.dispose]();
+        unmount();
+      };
+    },
+  };
+}
+
+export function useSharedEventSource<T extends EventMap = EventMap>(): SharedEventSource<T> {
+  const sse = inject(KEY, null);
+  if (!sse) throw new Error('useSharedEventSource: install the plugin first — app.use(createSharedEventSource(url))');
+  return sse as unknown as SharedEventSource<T>;
+}
+
+/** Latest value of an event as a ref; optional callback runs per event. */
+export function useSseEvent<T = unknown>(event: string, callback?: (data: T, meta: EventMeta) => void): Readonly<Ref<T | undefined>> {
+  const sse = useSharedEventSource();
+  const value = shallowRef<T | undefined>(undefined);
+  const off = sse.on(event, (data: T, meta: EventMeta) => {
+    value.value = data;
+    callback?.(data, meta);
+  });
+  onScopeDispose(off);
+  return value as Readonly<Ref<T | undefined>>;
+}
+
+/** Reactive connection status. */
+export function useSseStatus() {
+  const sse = useSharedEventSource();
+  const state = ref<ConnectionState>(sse.state);
+  const tabRole = ref<TabRole>(sse.tabRole);
+  const offs = [
+    sse.onStateChange((s) => {
+      state.value = s;
+    }),
+    sse.onLeaderChange(() => {
+      tabRole.value = sse.tabRole;
+    }),
+  ];
+  onScopeDispose(() => offs.forEach((o) => o()));
+  return { state: readonly(state), tabRole: readonly(tabRole), reconnect: () => sse.reconnect() };
+}
+
+/** Runtime login/logout. */
+export function useSseAuth() {
+  const sse = useSharedEventSource();
+  const isAuthenticated = ref(sse.isAuthenticated);
+  onScopeDispose(
+    sse.onAuthChange((a) => {
+      isAuthenticated.value = a;
+    }),
+  );
+  return {
+    isAuthenticated: readonly(isAuthenticated),
+    authenticate: (token: string) => sse.authenticate(token),
+    deauthenticate: () => sse.deauthenticate(),
+  };
+}
+
+export { SharedEventSource };

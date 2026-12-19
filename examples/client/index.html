@@ -1,0 +1,80 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>shared-sse demo</title>
+<style>
+  body { font: 14px system-ui, sans-serif; max-width: 760px; margin: 2rem auto; padding: 0 1rem; }
+  label { display: block; margin: .4rem 0; } input { width: 22rem; padding: .25rem; }
+  #status span { display: inline-block; padding: .1rem .5rem; border-radius: 1rem; background: #eee; margin-right: .4rem; }
+  #status .connected { background: #c8f7c5; } #status .failed { background: #f7c5c5; } #status .paused, #status .offline { background: #f7e6c5; }
+  #log { height: 18rem; overflow: auto; background: #111; color: #cfc; padding: .5rem; font: 12px ui-monospace, monospace; white-space: pre-wrap; }
+  button { padding: .3rem .8rem; margin-right: .3rem; }
+</style>
+<h1>shared-sse demo</h1>
+<p>Open this page in <b>several tabs</b>: only the <b>leader</b> holds the connection; check <code>/health</code> → <code>clients: 1</code>.</p>
+
+<label>Stream URL <input id="url" value="http://localhost:3000/stream" /></label>
+<label>Token <input id="token" value="demo-token" /></label>
+<label><input id="pause" type="checkbox" style="width:auto" /> pauseWhenHidden (10 s)</label>
+<label>Persist resume cursor in
+  <select id="store"><option value="none">nowhere</option><option value="session" selected>sessionStorage</option><option value="local">localStorage</option><option value="cookie">cookie</option></select>
+  — reload the page and it resumes from the last id
+</label>
+<p>
+  <button id="go">Connect</button>
+  <button id="pub">Publish "chat"</button>
+  <button id="re">reconnect()</button>
+  <button id="stop">Disconnect</button>
+</p>
+<p id="status"></p>
+<pre id="log"></pre>
+
+<script type="module">
+  import { SharedEventSource, webStorage, cookieStorage } from '../../dist/index.js';
+
+  const $ = (id) => document.getElementById(id);
+  let sse;
+
+  // textContent only — server data must never reach innerHTML.
+  const log = (line) => {
+    $('log').textContent += `${new Date().toLocaleTimeString()}  ${line}\n`;
+    $('log').scrollTop = 1e9;
+  };
+  const render = () => {
+    if (!sse) return;
+    const pill = (cls, text) => Object.assign(document.createElement('span'), { className: cls, textContent: text });
+    $('status').replaceChildren(pill(sse.state, `state: ${sse.state}`), pill('', `role: ${sse.tabRole}`), pill('', `lastEventId: ${sse.lastEventId ?? '–'}`));
+  };
+
+  $('go').onclick = async () => {
+    sse?.disconnect();
+    const url = $('url').value;
+    const token = $('token').value;
+    sse = new SharedEventSource(url, {
+      auth: () => token,
+      pauseWhenHidden: $('pause').checked ? 10_000 : undefined,
+      // Any StorageProvider works here — swap in your own (IndexedDB, native bridge, ...).
+      storage: { none: undefined, session: webStorage('session'), local: webStorage('local'), cookie: cookieStorage({ maxAge: 300 }) }[$('store').value],
+      debug: false,
+    });
+    sse.onAny((data, meta) => { log(`#${meta.id ?? '-'} ${meta.event}: ${JSON.stringify(data)}`); render(); });
+    sse.onStateChange((s) => { log(`state → ${s}`); render(); });
+    sse.onLeaderChange((l) => { log(`this tab is now ${l ? 'LEADER' : 'follower'}`); render(); });
+    sse.onError((e) => log(`error [${e.code}${e.status ? ' ' + e.status : ''}] ${e.message}`));
+    sse.onReconnectFailed(() => log('gave up — click reconnect()'));
+    sse.on('resync', () => log('server asked for a resync → refetch your state here'));
+    await sse.connect();
+    render();
+  };
+
+  $('pub').onclick = async () => {
+    const base = new URL($('url').value);
+    const res = await fetch(new URL('/publish', base), {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${$('token').value}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ event: 'chat', data: { from: location.href.slice(-6), text: 'hello ' + Math.random().toFixed(3) } }),
+    });
+    log(`publish → HTTP ${res.status}`);
+  };
+  $('re').onclick = () => sse?.reconnect();
+  $('stop').onclick = () => { sse?.disconnect(); sse = undefined; log('disconnected'); };
+</script>
