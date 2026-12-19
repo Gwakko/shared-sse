@@ -480,6 +480,92 @@ describe('SharedEventSource — robustness (review #7–#9)', () => {
   });
 });
 
+describe('SharedEventSource — metrics', () => {
+  it('counts events, duplicates, resyncs, reconnects and exposes a snapshot', async () => {
+    const s1 = sseResponse();
+    const s2 = sseResponse();
+    const f = scriptedFetch([s1, s2]);
+    const seen: Array<{ name: string; value: number }> = [];
+    const { sse } = tab(f, { onMetric: (e) => seen.push({ name: e.name, value: e.value }) });
+    await sse.connect();
+    await until(() => expect(sse.connected).toBe(true));
+    expect(sse.metrics.counters.connects).toBe(1);
+    expect(sse.metrics.counters.leaderTerms).toBe(1);
+
+    s1.push('event: m\nid: 1\ndata: 1\n\nevent: m\nid: 1\ndata: 1\n\nevent: m\nid: 2\ndata: 2\n\n');
+    await until(() => expect(sse.metrics.counters.events).toBe(2));
+    expect(sse.metrics.counters.duplicates).toBe(1);
+
+    s1.push('event: resync\ndata: {}\n\n');
+    await until(() => expect(sse.metrics.counters.resyncs).toBe(1));
+
+    s1.close(); // clean close → reconnect
+    await until(() => expect(sse.metrics.counters.reconnects).toBeGreaterThanOrEqual(1));
+    await until(() => expect(sse.metrics.counters.connects).toBe(2));
+    expect(sse.metrics.counters.disconnects).toBe(1);
+
+    const snap = sse.metrics;
+    expect(snap.fanoutLatencyMs.samples).toBe(sse.metrics.counters.events);
+    expect(snap.fanoutLatencyMs.avg).toBeGreaterThanOrEqual(0);
+    // push hook saw the same increments, plus latency samples
+    expect(seen.filter((e) => e.name === 'events')).toHaveLength(snap.counters.events);
+    expect(seen.some((e) => e.name === 'fanoutLatencyMs')).toBe(true);
+    // snapshot is a copy
+    snap.counters.events = 999;
+    expect(sse.metrics.counters.events).not.toBe(999);
+  });
+
+  it('a follower measures the BroadcastChannel hop; leader terms count handovers', async () => {
+    const s1 = sseResponse();
+    const s2 = sseResponse();
+    const f = scriptedFetch([s1, s2]);
+    const ch = 'metrics-2';
+    const a = tab(f, {}, ch).sse;
+    await a.connect();
+    const b = tab(f, {}, ch).sse;
+    await b.connect();
+    await until(() => expect(a.connected).toBe(true));
+    s1.push('event: m\nid: 1\ndata: 1\n\n');
+    await until(() => expect(b.metrics.counters.events).toBe(1));
+    expect(b.metrics.fanoutLatencyMs.samples).toBe(1);
+    expect(b.metrics.fanoutLatencyMs.last).toBeLessThan(1000);
+    expect(b.metrics.counters.leaderTerms).toBe(0);
+    a.disconnect();
+    await until(() => expect(b.tabRole).toBe('leader'));
+    expect(b.metrics.counters.leaderTerms).toBe(1);
+  });
+
+  it('counts failures and errors; a throwing onMetric never affects the stream', async () => {
+    const f = scriptedFetch([new Error('down')]);
+    const uncaught: unknown[] = [];
+    const h = (e: unknown) => uncaught.push(e);
+    process.on('uncaughtException', h);
+    const { sse } = tab(f, { reconnectMaxRetries: 0, onMetric: () => { throw new Error('bad sink'); } });
+    await sse.connect();
+    await until(() => expect(sse.state).toBe('failed'));
+    expect(sse.metrics.counters.failures).toBe(1);
+    expect(sse.metrics.counters.errors).toBeGreaterThanOrEqual(1);
+    await new Promise((r) => setTimeout(r, 20));
+    process.off('uncaughtException', h);
+    expect(uncaught.length).toBeGreaterThan(0); // reported asynchronously, not swallowed…
+    expect(sse.metrics.counters.failures).toBe(1); // …and the stream logic carried on
+  });
+
+  it('counts items dropped from a full stream() queue', async () => {
+    const s = sseResponse();
+    const { sse } = tab([s], { streamBuffer: 2 });
+    await sse.connect();
+    await until(() => expect(sse.connected).toBe(true));
+    const it = sse.stream('t');
+    const first = it.next();
+    s.push('event: t\ndata: 0\n\n');
+    await first;
+    s.push([1, 2, 3, 4].map((i) => `event: t\ndata: ${i}\n\n`).join(''));
+    await until(() => expect(sse.metrics.counters.streamDrops).toBe(2));
+    await it.return(undefined);
+  });
+});
+
 describe('SharedEventSource — auth', () => {
   it('sends the token as an Authorization header, never in the URL', async () => {
     const { sse, f } = tab([sseResponse()], { auth: () => 'tok123' });

@@ -3,6 +3,8 @@ import type { PersistOptions } from './persistence';
 import type { StorageProvider } from './storage';
 
 export type Unsubscribe = () => void;
+import type { MetricEvent } from './metrics';
+
 export type TabRole = 'leader' | 'follower';
 export type EventMap = Record<string, unknown>;
 
@@ -173,6 +175,12 @@ export interface SharedEventSourceOptions<TEvents extends EventMap = EventMap>
   recoverOnActivate?: boolean;
   debug?: boolean;
   logger?: Logger;
+  /**
+   * Observability hook: called for every counter increment (`value: 1`) and every
+   * fan-out latency sample. Counters are also readable via `sse.metrics`.
+   * Per tab; must be cheap; exceptions are isolated.
+   */
+  onMetric?: (event: MetricEvent) => void;
   /** Phantom field that carries the event map type. */
   readonly __events?: TEvents;
 }

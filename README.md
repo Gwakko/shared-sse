@@ -27,6 +27,7 @@ The leader owns the stream. If it closes or dies, another tab takes over and **r
   - [PHP server](#php-server)
   - [Two-tab demo and contract test](#two-tab-demo-and-contract-test)
 - [Server checklist](#server-checklist)
+- [Metrics](#metrics)
 - [Leader election: Web Locks vs BroadcastChannel](#leader-election-web-locks-vs-broadcastchannel)
 - [Pausing in the background](#pausing-in-the-background)
 - [Notes & limits](#notes--limits)
@@ -34,6 +35,7 @@ The leader owns the stream. If it closes or dies, another tab takes over and **r
   - [Reserved event names](#reserved-event-names)
 - [Development](#development)
 - [Ideas for further hardening (not implemented)](#ideas-for-further-hardening-not-implemented)
+
 
 
 
@@ -84,6 +86,7 @@ const sse = new SharedEventSource<Events>(url, options);
 | `sync(key, value)` · `getSync(key)` · `onSync(key, fn)` | tiny cross-tab key/value state, no server round-trip |
 | `disconnect()` / `[Symbol.dispose]()` | leave the group; a leader hands over to another tab |
 | `state` · `connected` · `tabRole` · `lastEventId` · `isActive` · `isAuthenticated` | read-only status |
+| `metrics` | snapshot of this tab's counters and fan-out latency, see [Metrics](#metrics) |
 
 **States** (`state`, `onStateChange`): `idle` → `connecting` → `connected`; `reconnecting` (backing off), `offline` (browser offline, retries paused), `paused` (every tab hidden, see [Pausing](#pausing-in-the-background)), `failed` (gave up — call `reconnect()`), `closed` (disconnected or logged out).
 
@@ -117,6 +120,7 @@ Errors are `SseError` with `code` (`http`, `auth`, `content-type`, `network`, `t
 | `electionTimeout` / `leaderHeartbeat` / `leaderTimeout` / `leaderPingTimeout` | 200 / 2000 / 5000 / 1500 ms | BroadcastChannel election tuning (ignored with Web Locks, except the ping timeout) |
 | `recoverOnActivate` | `true` | re-verify the leader when a tab becomes visible |
 | `debug` / `logger` | off | verbose logging / your own `{ debug, warn, error }` |
+| `onMetric` | – | push hook for every counter increment / latency sample, see [Metrics](#metrics) |
 
 ## What is fixed vs. native `EventSource`
 
@@ -236,6 +240,35 @@ Writing a server in another language? Make `examples/smoke.mjs` pass against it.
 - Use `204` to tell clients to stop; `429/503` + `Retry-After` to shed load.
 - HTTP/2 or HTTP/3 removes the per-origin connection limit, but one stream per tab is still wasteful — that is what this library avoids.
 
+## Metrics
+
+Per-tab counters for dashboards and alerting. Pull a snapshot, or push every update to your own sink:
+
+```ts
+const sse = new SharedEventSource('/api/stream', {
+  onMetric: ({ name, value }) => statsd.increment(`sse.${name}`, value), // cheap; exceptions are isolated
+});
+
+sse.metrics;
+// { counters: { connects, disconnects, reconnects, failures, errors, events,
+//               duplicates, resyncs, leaderTerms, streamDrops },
+//   fanoutLatencyMs: { samples, last, avg, max } }
+```
+
+| Counter | Meaning |
+|---|---|
+| `connects` / `disconnects` | entered / left `connected` |
+| `reconnects` | entered `reconnecting` (a flapping stream shows up here) |
+| `failures` | gave up (`failed`) |
+| `errors` | errors reported by the stream |
+| `events` / `duplicates` | delivered to handlers / dropped by id de-duplication |
+| `resyncs` | `resync` events (server restarted its ids) |
+| `leaderTerms` | times **this tab** became leader — high values mean leadership churn |
+| `streamDrops` | items dropped from a full `stream()` queue (slow consumer) |
+| `fanoutLatencyMs` | leader receipt → this tab's handlers (the BroadcastChannel hop) |
+
+Every tab counts what it saw, so sum or sample from the leader tab if you need one number per browser.
+
 ## Leader election: Web Locks vs BroadcastChannel
 
 `election: 'auto'` (default) uses `navigator.locks` (secure contexts, all current browsers) and falls back to the heartbeat/BroadcastChannel election otherwise. Everything else (fan-out, handover, de-dup) is identical.
@@ -292,4 +325,4 @@ See [`CHANGELOG.md`](CHANGELOG.md) for release notes.
 
 ## Ideas for further hardening (not implemented)
 
-SharedWorker transport, server-side topic subscriptions, token-expiry-aware proactive refresh, metrics hooks, real-browser e2e tests (Playwright).
+SharedWorker transport, server-side topic subscriptions, token-expiry-aware proactive refresh, real-browser e2e tests (Playwright).

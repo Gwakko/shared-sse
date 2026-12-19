@@ -14,6 +14,7 @@ export { safeJsonParse, resolveSafeUrl } from './utils/security';
 export { memoryStorage, noopStorage, webStorage, cookieStorage, prefixedStorage } from './storage';
 export { StateStore } from './persistence';
 
+export type { MetricName, MetricEvent, MetricsSnapshot } from './metrics';
 export type { SseErrorCode, SerializedSseError } from './errors';
 export type { SseParserHandlers } from './SseParser';
 export type { StorageProvider, CookieStorageOptions } from './storage';

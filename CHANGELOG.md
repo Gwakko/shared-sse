@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+- **Metrics:** `sse.metrics` snapshot (counters + fan-out latency) and `onMetric` push hook.
+
 ## 0.1.3
 - package.json: `repository`, `homepage`, `bugs` (links on the npm page).
 

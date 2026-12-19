@@ -9,6 +9,7 @@ import { SseConnection } from './SseConnection';
 import { SubscriptionManager } from './SubscriptionManager';
 import { SseError, type SerializedSseError } from './errors';
 import { BUS, CHANNEL_PREFIX, LIFECYCLE, SSE_DEFAULTS, busVisReply } from './constants';
+import { Metrics, type MetricsSnapshot } from './metrics';
 import { RecentIds, hash, resolveSafeUrl, safeJsonParse } from './utils/security';
 import type {
   ConnectionState,
@@ -30,6 +31,8 @@ interface WireMessage {
   data: unknown;
   id?: string;
   lastEventId?: string;
+  /** Leader's clock when the event arrived (fan-out latency). */
+  ts?: number;
 }
 
 interface WireState {
@@ -72,6 +75,7 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
   private readonly subs = new SubscriptionManager();
   private readonly syncStore = new Map<string, unknown>();
   private readonly seen: RecentIds;
+  private readonly _metrics: Metrics;
   private readonly streamWakers = new Set<() => void>();
   private readonly cleanups: Unsubscribe[] = [];
   private readonly dom = new AbortController();
@@ -96,6 +100,7 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
   ) {
     this.url = resolveSafeUrl(url, { credentials: options.credentials, allowInsecure: options.allowInsecure });
     this.log = options.debug ? (options.logger ?? console) : NOOP_LOGGER;
+    this._metrics = new Metrics(options.onMetric);
     this.seen = new RecentIds(options.dedupeWindow ?? SSE_DEFAULTS.DEDUPE_WINDOW);
     this.lastAuth = !!options.auth;
     this.store = options.storage ? new StateStore(options.storage, this.url, options.persist, this.log) : null;
@@ -170,6 +175,7 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
     );
 
     this.coordinator.onBecomeLeader(() => {
+      this._metrics.inc('leaderTerms');
       this.becomeLeader();
       this.bus.broadcast(BUS.LIFECYCLE, { type: 'leader', isLeader: true });
     });
@@ -205,6 +211,10 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
     return this.vis ? !this.vis.hidden : true;
   }
 
+  /** Snapshot of this tab's counters and fan-out latency (see `onMetric` for push). */
+  get metrics(): MetricsSnapshot {
+    return this._metrics.snapshot();
+  }
   get isAuthenticated(): boolean {
     return this.runtimeToken !== undefined ? this.runtimeToken !== null : !!this.options.auth;
   }
@@ -294,7 +304,10 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
     let wake: (() => void) | null = null;
     const off = this.subs.on(event, (d) => {
       queue.push(d);
-      if (queue.length > limit) queue.shift();
+      if (queue.length > limit) {
+        queue.shift();
+        this._metrics.inc('streamDrops');
+      }
       wake?.();
     });
     const onAbort = () => wake?.();
@@ -466,7 +479,7 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
       return;
     }
     if (this.isResync(m.event)) conn.resetCursor(); // ids restart: never resume from (or advertise) a stale one
-    const wire: WireMessage = { event: m.event, data, id: m.id, lastEventId: conn.lastEventId };
+    const wire: WireMessage = { event: m.event, data, id: m.id, lastEventId: conn.lastEventId, ts: Date.now() };
     this.bus.broadcast(BUS.MESSAGE, wire);
   }
 
@@ -495,6 +508,7 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
     // a server must not be able to fire them.
     if (m.event.startsWith('$')) return;
     if (this.isResync(m.event)) {
+      this._metrics.inc('resyncs');
       this.seen.clear();
       this._lastEventId = undefined;
       this.cursorFromStorage = false;
@@ -503,6 +517,7 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
     // Dedupe only on an id the event carried itself: events inherit nothing.
     // (An empty id is "reset the cursor" in the spec, not an identity.)
     if (m.id && !this.seen.add(m.id)) {
+      this._metrics.inc('duplicates');
       this.log.debug('[SharedSSE] dropped duplicate', m.id);
       return;
     }
@@ -511,6 +526,8 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
       this.cursorFromStorage = false;
       this.store?.saveLastEventId(m.lastEventId); // debounced; every tab sees every event
     }
+    this._metrics.inc('events');
+    if (typeof m.ts === 'number') this._metrics.latency(Date.now() - m.ts);
     const meta: EventMeta = { event: m.event, id: m.id, lastEventId: this._lastEventId };
     this.subs.emit(m.event, m.data, meta);
     this.subs.emit(LIFECYCLE.ANY, m.data, meta);
@@ -529,6 +546,10 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
         this.prevState = m.state;
         if (prev === m.state) return;
         this.subs.emit(LIFECYCLE.STATE, m.state);
+        if (m.state === 'connected') this._metrics.inc('connects');
+        else if (prev === 'connected') this._metrics.inc('disconnects');
+        if (m.state === 'reconnecting') this._metrics.inc('reconnects');
+        if (m.state === 'failed') this._metrics.inc('failures');
         if (m.state === 'connected') this.subs.emit(LIFECYCLE.CONNECT, undefined);
         else if (prev === 'connected') this.subs.emit(LIFECYCLE.DISCONNECT, undefined);
         if (m.state === 'reconnecting') this.subs.emit(LIFECYCLE.RECONNECTING, undefined);
@@ -536,6 +557,7 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
         break;
       }
       case 'error':
+        this._metrics.inc('errors');
         this.lastErrorFromBus = SseError.from(m.error);
         this.subs.emit(LIFECYCLE.ERROR, this.lastErrorFromBus);
         break;
