@@ -47,6 +47,14 @@ export interface ListenOptions {
   signal?: AbortSignal;
 }
 
+/** Options for `onBatch`. */
+export interface BatchOptions extends ListenOptions {
+  /** Max wait before delivering what has been collected, ms. Default 100. */
+  interval?: number;
+  /** Deliver at once when this many events are waiting. Default 100. */
+  maxSize?: number;
+}
+
 const MAX_LATEST_EVENTS = 200;
 const WORKER_READY_TIMEOUT_MS = 3000;
 const WORKER_SILENCE_MS = 35_000; // the worker pings every 15 s; ~2 missed pings = it is gone
@@ -386,6 +394,47 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   once(event: string, handler: (data: any, meta: EventMeta) => void, options?: ListenOptions): Unsubscribe {
     return this.bindSignal(this.subs.once(event, handler), options?.signal);
+  }
+
+  /**
+   * Handle a burst of events in one call: events are collected and delivered as an array every
+   * `interval` ms (default 100) or as soon as `maxSize` (default 100) is reached. Pending events are
+   * flushed when you unsubscribe, so none are lost. Order is preserved. One render per burst instead of one per event.
+   */
+  onBatch<K extends keyof TEvents & string>(event: K, handler: (batch: { data: TEvents[K]; meta: EventMeta }[]) => void, options?: BatchOptions): Unsubscribe;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  onBatch(event: string, handler: (batch: { data: any; meta: EventMeta }[]) => void, options?: BatchOptions): Unsubscribe;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  onBatch(event: string, handler: (batch: { data: any; meta: EventMeta }[]) => void, options: BatchOptions = {}): Unsubscribe {
+    const interval = options.interval ?? 100;
+    const maxSize = Math.max(1, options.maxSize ?? 100);
+    let buf: { data: unknown; meta: EventMeta }[] = [];
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const flush = () => {
+      clearTimeout(timer);
+      timer = undefined;
+      if (!buf.length) return;
+      const batch = buf;
+      buf = [];
+      try {
+        handler(batch);
+      } catch (e) {
+        this.log.error('[SharedSSE] onBatch handler threw', e);
+      }
+    };
+    const off = this.subs.on(event, (data, meta) => {
+      buf.push({ data, meta });
+      if (buf.length >= maxSize) flush();
+      else timer ??= setTimeout(flush, interval);
+    });
+    let done = false;
+    const stop = () => {
+      if (done) return;
+      done = true;
+      off();
+      flush();
+    };
+    return this.bindSignal(stop, options.signal);
   }
 
   private bindSignal(off: Unsubscribe, signal?: AbortSignal): Unsubscribe {

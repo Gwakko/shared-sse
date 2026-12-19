@@ -1,5 +1,5 @@
 // Core
-export { SharedEventSource, type ListenOptions } from './SharedEventSource';
+export { SharedEventSource, type ListenOptions, type BatchOptions } from './SharedEventSource';
 
 // Building blocks (advanced usage / reuse without tab sharing)
 export { SseConnection, parseRetryAfter } from './SseConnection';

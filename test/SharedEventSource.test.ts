@@ -1347,3 +1347,25 @@ describe('SharedEventSource — on/once/onAny with { signal }', () => {
     expect(d).toEqual([]);
   });
 });
+
+describe('SharedEventSource — onBatch()', () => {
+  it('delivers bursts as arrays: by maxSize, by interval, and flushes the rest on unsubscribe', async () => {
+    const s = sseResponse();
+    const { sse } = tab([s]);
+    await sse.connect();
+    await until(() => expect(sse.connected).toBe(true));
+    const batches: number[][] = [];
+    const off = sse.onBatch<number>('n' as never, (b) => batches.push(b.map((x) => x.data as number)), { interval: 80, maxSize: 3 });
+    let burst = '';
+    for (let i = 1; i <= 7; i++) burst += `event: n\nid: ${i}\ndata: ${i}\n\n`;
+    s.push(burst);
+    await until(() => expect(batches).toEqual([[1, 2, 3], [4, 5, 6], [7]])); // 7 waited for the interval
+    s.push('event: n\nid: 8\ndata: 8\n\nevent: n\nid: 9\ndata: 9\n\n');
+    await until(() => expect(sse.latest('n')?.data).toBe(9));
+    off(); // pending 8, 9 are not lost
+    expect(batches[3]).toEqual([8, 9]);
+    s.push('event: n\nid: 10\ndata: 10\n\n');
+    await new Promise((r) => setTimeout(r, 150));
+    expect(batches).toHaveLength(4);
+  });
+});

@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- **`onBatch(event, fn, { interval, maxSize, signal })`:** burst handling — events delivered as arrays, flushed on unsubscribe.
 - **`on` / `once` / `onAny` accept `{ signal }`** to unsubscribe on `AbortSignal` abort.
 - **`whenConnected({ timeout, signal })`:** promise of an open stream (rejects on timeout, abort, failure, close).
 - Adapters (React `useSseEvent`, Vue `useSseEvent`, Angular `sseEvent`, Svelte `sseEvent`) start from `latest(event)`, so a component that mounts late shows the current value at once instead of `undefined`.
