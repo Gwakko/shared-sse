@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.0
 - **`@gwakko/shared-sse/server`:** `createSseHub()` — the server half of the contract for Node (ids, ring buffer, `Last-Event-ID` replay, `resync`, `?topics=`, keep-alive, client cap, slow-client eviction).
 - **`onGap`:** detects lost events from skipped numeric ids; `metrics.counters.gaps`.
 - **`persist.paused`** (opt-in): a `pause()` survives a page reload.
