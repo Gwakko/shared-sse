@@ -55,6 +55,12 @@ export interface HandleOptions {
    * Set it from your authenticated session, never from the request.
    */
   tag?: unknown;
+  /**
+   * The current state, sent to a stream that has no valid cursor (a fresh client, or after `resync`)
+   * so it does not have to fetch it separately. Sent WITHOUT ids: it does not move the client's cursor.
+   * A function is called per stream. Respects the stream's topics.
+   */
+  snapshot?: Iterable<{ event: string; data?: unknown }> | (() => Iterable<{ event: string; data?: unknown }>);
 }
 
 export interface PublishOptions {
@@ -183,6 +189,15 @@ export function createSseHub(options: SseHubOptions = {}): SseHub {
       const client: Client = { res, topics, tag: opts.tag, keepAlive: null };
       res.write(`retry: ${retryMs}\n\n`);
 
+      const sendSnapshot = (): void => {
+        const snap = typeof opts.snapshot === 'function' ? opts.snapshot() : opts.snapshot;
+        if (!snap) return;
+        for (const s of snap) {
+          if (!EVENT_NAME.test(s.event) || (topics && !topics.has(s.event))) continue;
+          res.write(`event: ${s.event}\ndata: ${JSON.stringify(s.data ?? null)}\n\n`);
+        }
+      };
+
       // Replay. Single-threaded: snapshot + subscribe below is atomic, nothing slips between them.
       const raw = req.headers['last-event-id'];
       const last = typeof raw === 'string' && LAST_ID.test(raw) ? Number(raw) : null; // garbage = fresh client
@@ -191,11 +206,13 @@ export function createSseHub(options: SseHubOptions = {}): SseHub {
         if (last >= nextId || last < oldest - 1) {
           // Restarted (ids reset) or older than the buffer: no faithful replay is possible.
           res.write(`event: resync\ndata: {"reason":"${last >= nextId ? 'restart' : 'gap'}"}\n\n`);
+          sendSnapshot();
         } else {
           for (const e of log) if (e.id > last && (!topics || topics.has(e.event)) && (!e.to || e.to(client.tag))) res.write(e.block);
         }
       }
 
+      if (last === null) sendSnapshot();
       client.keepAlive = setInterval(() => send(client, ': keep-alive\n\n'), keepAliveMs);
       clients.add(client);
       req.on('close', () => {

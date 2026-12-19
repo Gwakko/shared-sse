@@ -172,3 +172,36 @@ describe('server hub — targeted events (tag / to)', () => {
     expect(b.c.state).toBe('connected');
   });
 });
+
+describe('server hub — snapshot', () => {
+  it('sends the current state to fresh clients and after resync, without ids, honouring topics', async () => {
+    hub = createSseHub({ keepAliveMs: 50 });
+    let state = 1;
+    server = createServer((req, res) => hub.handle(req, res, { snapshot: () => [{ event: 'price', data: { v: state } }, { event: 'other', data: 1 }, { event: 'bad name', data: 1 }] }));
+    server.on('connection', (s) => {
+      sockets.add(s);
+      s.on('close', () => sockets.delete(s));
+    });
+    await new Promise<void>((r) => server!.listen(0, '127.0.0.1', r));
+    const url = `http://127.0.0.1:${(server!.address() as AddressInfo).port}/stream`;
+    hub.publish('price', { v: 1 });
+
+    const fresh = client(url);
+    await until(() => expect(fresh.got.map((m) => m.event)).toEqual(['price', 'other']));
+    expect(fresh.got.every((m) => !m.id)).toBe(true); // no ids: the cursor stays where it is
+    expect(fresh.c.lastEventId).toBeUndefined();
+
+    const topical = client(`${url}?topics=price`);
+    await until(() => expect(topical.got.map((m) => m.event)).toEqual(['price']));
+
+    state = 2;
+    const resumed = client(url, { lastEventId: '1' }); // valid cursor: replay only, no snapshot
+    await until(() => expect(resumed.c.state).toBe('connected'));
+    await new Promise((r) => setTimeout(r, 60));
+    expect(resumed.got).toEqual([]);
+
+    const stale = client(url, { lastEventId: '999' }); // resync, then the snapshot
+    await until(() => expect(stale.got.map((m) => m.event)).toEqual(['resync', 'price', 'other']));
+    expect(JSON.parse(stale.got[1]!.data)).toEqual({ v: 2 });
+  });
+});

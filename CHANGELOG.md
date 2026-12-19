@@ -2,6 +2,7 @@
 
 ## Unreleased
 - Server hub: per-user events — `handle(req, res, { tag })` and `publish(event, data, { to })` (value, array or predicate), applied to live delivery and replay; `hub.disconnect(match)` / `hub.count(match)`.
+- Server hub: `handle(req, res, { snapshot })` sends the current state to fresh clients and after `resync` (no ids).
 
 ## 0.9.0
 - **`@gwakko/shared-sse/server`:** `createSseHub()` — the server half of the contract for Node (ids, ring buffer, `Last-Event-ID` replay, `resync`, `?topics=`, keep-alive, client cap, slow-client eviction).
