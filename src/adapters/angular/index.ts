@@ -10,6 +10,7 @@ import {
 } from '@angular/core';
 import { Observable } from 'rxjs';
 import { SharedEventSource } from '../../SharedEventSource';
+import { createAndConnect } from '../ssr';
 import type { ConnectionState, EventMap, EventMeta, SharedEventSourceOptions, TabRole } from '../../types';
 
 import { appendCapped, type ListOptions } from '../list';
@@ -29,9 +30,8 @@ export function provideSharedEventSource(url: string, options?: SharedEventSourc
     {
       provide: SHARED_EVENT_SOURCE,
       useFactory: () => {
-        const sse = new SharedEventSource(url, options);
+        const sse = createAndConnect(url, options);
         inject(DestroyRef).onDestroy(() => sse[Symbol.dispose]());
-        void sse.connect();
         return sse;
       },
     },

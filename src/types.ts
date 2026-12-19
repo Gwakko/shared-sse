@@ -272,6 +272,12 @@ export interface SharedEventSourceOptions<TEvents extends EventMap = EventMap>
    * so detection is off while topics are in use. Per tab; exceptions are isolated.
    */
   onGap?: (gap: { expected: number; got: number; missed: number; event: string }) => void;
+  /**
+   * Framework adapters (Vue, Angular, Svelte) do not connect while server-side rendering — there is no
+   * `window`, and a page render must not open a stream. Set `true` to connect anyway (e.g. a Node
+   * process that uses an adapter as a plain client). Ignored by `new SharedEventSource()` itself.
+   */
+  server?: boolean;
   /** Phantom field that carries the event map type. */
   readonly __events?: TEvents;
 }

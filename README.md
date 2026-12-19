@@ -218,6 +218,7 @@ export class OrdersComponent {
 | `pageVisibility` | `document` | `{ hidden, onChange(fn) }` override for Electron / tests |
 | `storage` / `persist` | none | injectable persistence, see [Storage providers](#storage-providers-injectable-persistence) |
 | `maxStreamAge` | `0` (off) | ms: reopen the stream on purpose after this long (±10 %), from `Last-Event-ID`, with no backoff and without counting as a failure — for load balancers / proxies that cut long streams anyway, or to rebalance onto new instances |
+| `server` | `false` | the Vue / Angular / Svelte adapters do not connect during server-side rendering (no `window`): a page render must not open a stream. `true` connects anyway (a Node process using an adapter as a plain client). React is lazy (client only) already |
 | `onGap` | – | `({ expected, got, missed, event }) => void` — called when numeric ids skip ahead (events were lost: buffer overflow, a dropping proxy); refetch your state there. Off while `topics` filter the ids (they skip ids on purpose). Counted in `metrics.counters.gaps` |
 | `presence` | `false` | count the tabs sharing the connection (`tabCount`, `onTabsChange`); a tiny BroadcastChannel beat every 5 s, nothing when off |
 | `fetch` / `locks` | globals | inject for tests, polyfills, native runtimes |

@@ -18,7 +18,7 @@ const injectors: EnvironmentInjector[] = [];
 
 function app(f: ReturnType<typeof scriptedFetch>, opts: Record<string, unknown> = {}) {
   const root = createEnvironmentInjector(
-    [provideSharedEventSource('https://api.example.com/stream', { fetch: f.fn, channelName: `ng${++n}`, election: 'broadcast', electionTimeout: 20, ...opts })],
+    [provideSharedEventSource('https://api.example.com/stream', { server: true, fetch: f.fn, channelName: `ng${++n}`, election: 'broadcast', electionTimeout: 20, ...opts })],
     Injector.create({ providers: [] }) as unknown as EnvironmentInjector,
   );
   injectors.push(root);

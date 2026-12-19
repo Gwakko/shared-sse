@@ -12,7 +12,7 @@ function setup() {
   const s = sseResponse();
   const f = scriptedFetch([s]);
   const app = createApp({ render: () => null });
-  app.use(createSharedEventSource('https://api.example.com/stream', { fetch: f.fn, channelName: `vue${++n}`, election: 'broadcast', electionTimeout: 20 }));
+  app.use(createSharedEventSource('https://api.example.com/stream', { server: true, fetch: f.fn, channelName: `vue${++n}`, election: 'broadcast', electionTimeout: 20 }));
   apps.push(app);
   /** Run a composable the way a component's setup() would: inside the app context and an effect scope. */
   const run = <T>(fn: () => T): T => {
@@ -87,5 +87,17 @@ describe('Vue adapter', () => {
     const count = run(() => useSseTabCount());
     await until(() => expect(sse.connected).toBe(true));
     expect(count.value).toBe(1);
+  });
+
+  it('does not connect while server-side rendering (no window), unless `server: true`', async () => {
+    const f = scriptedFetch([sseResponse()]);
+    const app = createApp({ render: () => null });
+    app.use(createSharedEventSource('https://api.example.com/stream', { fetch: f.fn, channelName: `vue${++n}`, election: 'broadcast', electionTimeout: 20 }));
+    apps.push(app);
+    const sse = app.runWithContext(() => useSharedEventSource());
+    await new Promise((r) => setTimeout(r, 100));
+    expect(f.calls).toHaveLength(0);
+    expect(sse.state).toBe('idle');
+    expect(() => sse.on('x', () => {})()).not.toThrow(); // still safe to call
   });
 });

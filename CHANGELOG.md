@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+- **SSR safety:** the Vue, Angular and Svelte adapters no longer open a stream while server-side rendering (no `window`); `server: true` opts in.
+
 ## 0.14.0
 - **`on` / `onAny` accept `{ throttle }`:** first event at once, then the newest per window.
 - **`maxStreamAge`:** planned stream recycling (resumes from `Last-Event-ID`, no backoff, not a failure).

@@ -1,5 +1,6 @@
 import { inject, onScopeDispose, readonly, ref, shallowRef, type App, type InjectionKey, type Ref } from 'vue';
 import { SharedEventSource } from '../../SharedEventSource';
+import { createAndConnect } from '../ssr';
 import type { ConnectionState, EventMap, EventMeta, SharedEventSourceOptions, TabRole } from '../../types';
 
 import { appendCapped, type ListOptions } from '../list';
@@ -15,8 +16,7 @@ const KEY: InjectionKey<SharedEventSource> = Symbol('shared-sse');
 export function createSharedEventSource(url: string, options?: SharedEventSourceOptions) {
   return {
     install(app: App) {
-      const sse = new SharedEventSource(url, options);
-      void sse.connect();
+      const sse = createAndConnect(url, options);
       app.provide(KEY, sse);
       const unmount = app.unmount.bind(app);
       app.unmount = () => {

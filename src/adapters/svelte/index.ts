@@ -1,6 +1,7 @@
 import { getContext, onDestroy, setContext } from 'svelte';
 import { readable, type Readable } from 'svelte/store';
 import { SharedEventSource } from '../../SharedEventSource';
+import { createAndConnect } from '../ssr';
 import type { ConnectionState, EventMap, EventMeta, SharedEventSourceOptions, TabRole } from '../../types';
 
 import { appendCapped, type ListOptions } from '../list';
@@ -15,8 +16,7 @@ const KEY = Symbol('shared-sse');
  * <script> setSharedEventSource('/api/stream', { auth: () => token }); </script>
  */
 export function setSharedEventSource<T extends EventMap = EventMap>(url: string, options?: SharedEventSourceOptions<T>): SharedEventSource<T> {
-  const sse = new SharedEventSource<T>(url, options);
-  void sse.connect();
+  const sse = createAndConnect<T>(url, options);
   setContext(KEY, sse);
   onDestroy(() => sse[Symbol.dispose]());
   return sse;
