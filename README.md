@@ -400,7 +400,7 @@ hub.Disconnect(func(tag any) bool { return tag == "u42" })                // log
 hub.Close()                                                               // on shutdown, before Server.Shutdown
 ```
 
-Same behaviour as the [Node helper](#server-helper-node): numbered events in a ring buffer, `Last-Event-ID` replay, `resync` (restart / gap), `?topics=` (absent = all, empty = none, invalid = 400), `retry:` and keep-alive, proxy-safe headers, client cap (503 + `Retry-After`), eviction of clients that cannot keep up, `Stats()`. No authentication, CORS or routing. The `http.Server` must not set `WriteTimeout` (the hub applies a per-write deadline itself). The [Go reference server](examples/go) is built on it and passes the whole contract test.
+Same behaviour as the [Node helper](#server-helper-node): numbered events in a ring buffer, `Last-Event-ID` replay, `resync` (restart / gap), `?topics=` (absent = all, empty = none, invalid = 400), `retry:` and keep-alive, proxy-safe headers, client cap (503 + `Retry-After`), eviction of clients that cannot keep up, `Stats()`. Also like the Node helper: `Options.Retain` (retained events for fresh and resynced clients; `"*"` = every name), `StreamOptions.Snapshot` (current state, no ids), and `OnConnect` / `OnDisconnect` hooks. No authentication, CORS or routing. The `http.Server` must not set `WriteTimeout` (the hub applies a per-write deadline itself). The [Go reference server](examples/go) is built on it and passes the whole contract test.
 
 ## Server checklist
 

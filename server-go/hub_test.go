@@ -2,9 +2,11 @@ package ssehub
 
 import (
 	"bufio"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -199,4 +201,80 @@ func waitFor(t *testing.T, cond func() bool) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatal("condition not met")
+}
+
+func TestRetainAndSnapshotForFreshAndResyncedClients(t *testing.T) {
+	h := New(Options{Retain: []string{"price", "note"}})
+	snap := func() []Event { return []Event{{"state", map[string]int{"v": 7}}, {"bad name", 1}} }
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h.ServeStream(w, r, StreamOptions{Tag: r.URL.Query().Get("user"), Snapshot: snap})
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(h.Close)
+	h.Publish("price", 1)
+	h.Publish("price", 2) // only the newest is kept
+	h.PublishTo("note", "alice-only", func(tag any) bool { return tag == "alice" })
+	h.Publish("other", "not retained")
+
+	out := read(t, get(t, srv.URL+"?user=bob", ""), `"v":7`)
+	if !strings.Contains(out, "event: price\ndata: 2") || strings.Contains(out, "alice-only") || strings.Contains(out, "not retained") {
+		t.Fatalf("retained wrong: %q", out)
+	}
+	if strings.Contains(out, "id:") || strings.Contains(out, "bad name") {
+		t.Fatalf("snapshot/retained must have no ids and valid names: %q", out)
+	}
+	if out := read(t, get(t, srv.URL+"?user=alice&topics=note", ""), "alice-only"); strings.Contains(out, "price") {
+		t.Fatalf("topics must filter retained: %q", out)
+	}
+	// a valid cursor gets replay only
+	resp := get(t, srv.URL+"?user=bob", "4")
+	h.Publish("x", 1)
+	if out := read(t, resp, "event: x"); strings.Contains(out, "event: state") || strings.Contains(out, "event: price\ndata: 2") {
+		t.Fatalf("resumed client got state: %q", out)
+	}
+	// after resync the state comes again
+	if out := read(t, get(t, srv.URL+"?user=bob", "999"), `"v":7`); !strings.Contains(out, "event: resync") || !strings.Contains(out, "event: price") {
+		t.Fatalf("resync + retained + snapshot expected: %q", out)
+	}
+}
+
+func TestHooksAndStats(t *testing.T) {
+	var mu sync.Mutex
+	var seen []string
+	h := New(Options{
+		OnConnect: func(tag any, resumed bool) {
+			mu.Lock()
+			seen = append(seen, fmt.Sprintf("+%v:%v", tag, resumed))
+			mu.Unlock()
+		},
+		OnDisconnect: func(tag any, reason string) {
+			mu.Lock()
+			seen = append(seen, fmt.Sprintf("-%v:%s", tag, reason))
+			mu.Unlock()
+		},
+	})
+	srv := serve(t, h, "user")
+	h.Publish("m", 1)
+	a := get(t, srv.URL+"?user=a", "")
+	get(t, srv.URL+"?user=b", "0")
+	waitFor(t, func() bool { return h.Count(nil) == 2 })
+	a.Body.Close()
+	waitFor(t, func() bool { return h.Count(nil) == 1 })
+	h.Disconnect(func(tag any) bool { return tag == "b" })
+	waitFor(t, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(seen) >= 4
+	})
+	mu.Lock()
+	got := strings.Join(seen, ",")
+	mu.Unlock()
+	for _, want := range []string{"+a:false", "+b:true", "-a:client", "-b:closed"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("hooks %q missing %q", got, want)
+		}
+	}
+	if s := h.Stats(); s.Published != 1 || s.Connections != 2 || s.Resumed != 1 || s.PeakClients != 2 {
+		t.Fatalf("stats %+v", s)
+	}
 }

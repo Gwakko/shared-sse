@@ -38,6 +38,22 @@ type Options struct {
 	MaxTopics    int           // max names in ?topics= (100)
 	ClientQueue  int           // events a client may lag behind before it is dropped (256)
 	WriteTimeout time.Duration // per-write deadline, so a dead peer cannot pin a goroutine (10s)
+
+	// Retain keeps the newest event of these names ("*" = every name) and sends it, without an id, to a
+	// stream that has no valid cursor (a fresh client, or after `resync`) — like MQTT retained messages.
+	// It respects the stream's topics and PublishTo's audience.
+	Retain []string
+
+	// OnConnect / OnDisconnect observe streams. resumed is true when a valid Last-Event-ID was replayed.
+	// reason is "client", "slow" or "closed". They run on the hub's goroutines: keep them quick.
+	OnConnect    func(tag any, resumed bool)
+	OnDisconnect func(tag any, reason string)
+}
+
+// Event is one entry of a Snapshot.
+type Event struct {
+	Name string
+	Data any
 }
 
 // StreamOptions are per stream.
@@ -47,6 +63,9 @@ type StreamOptions struct {
 	Tag any
 	// Topics overrides ?topics= from the URL when non-nil (an empty non-nil slice = nothing).
 	Topics []string
+	// Snapshot returns the current state, sent (without ids) to a stream that has no valid cursor, after
+	// the retained events. It respects the stream's topics.
+	Snapshot func() []Event
 }
 
 // Stats are counters since the hub was created.
@@ -85,14 +104,17 @@ func (c *client) wants(event string) bool {
 
 // Hub fans events out to the open streams. Safe for concurrent use.
 type Hub struct {
-	opt     Options
-	mu      sync.Mutex
-	nextID  uint64
-	log     []entry
-	clients map[*client]struct{}
-	stats   Stats
-	done    chan struct{}
-	once    sync.Once
+	opt       Options
+	mu        sync.Mutex
+	nextID    uint64
+	log       []entry
+	clients   map[*client]struct{}
+	stats     Stats
+	retained  map[string]entry
+	retainAll bool
+	retainSet map[string]struct{}
+	done      chan struct{}
+	once      sync.Once
 }
 
 // New creates a Hub.
@@ -118,7 +140,15 @@ func New(o Options) *Hub {
 	if o.WriteTimeout <= 0 {
 		o.WriteTimeout = 10 * time.Second
 	}
-	return &Hub{opt: o, nextID: 1, clients: map[*client]struct{}{}, done: make(chan struct{})}
+	h := &Hub{opt: o, nextID: 1, clients: map[*client]struct{}{}, done: make(chan struct{}), retained: map[string]entry{}, retainSet: map[string]struct{}{}}
+	for _, n := range o.Retain {
+		if n == "*" {
+			h.retainAll = true
+		} else {
+			h.retainSet[n] = struct{}{}
+		}
+	}
+	return h
 }
 
 // Publish numbers the event, buffers it and sends it to every matching stream. It returns the id.
@@ -144,6 +174,9 @@ func (h *Hub) publish(event string, data any, to func(any) bool) (uint64, error)
 	h.stats.Published++
 	block := fmt.Sprintf("id: %d\nevent: %s\ndata: %s\n\n", id, event, b)
 	h.log = append(h.log, entry{id, event, block, to})
+	if _, ok := h.retainSet[event]; ok || h.retainAll {
+		h.retained[event] = entry{event: event, block: fmt.Sprintf("event: %s\ndata: %s\n\n", event, b), to: to}
+	}
 	if len(h.log) > h.opt.BufferSize {
 		h.log = h.log[len(h.log)-h.opt.BufferSize:]
 	}
@@ -157,6 +190,7 @@ func (h *Hub) publish(event string, data any, to func(any) bool) (uint64, error)
 			delete(h.clients, c)
 			close(c.ch)
 			h.stats.SlowDrops++
+			h.notifyDisconnect(c, "slow")
 		}
 	}
 	return id, nil
@@ -191,6 +225,7 @@ func (h *Hub) Disconnect(match func(tag any) bool) int {
 		if match(c.tag) {
 			delete(h.clients, c)
 			close(c.ch)
+			h.notifyDisconnect(c, "closed")
 			n++
 		}
 	}
@@ -209,6 +244,12 @@ func (h *Hub) Stats() Stats {
 // Close ends every stream (clients reconnect and resume by id). Call it on shutdown, before
 // http.Server.Shutdown.
 func (h *Hub) Close() { h.once.Do(func() { close(h.done) }) }
+
+func (h *Hub) notifyDisconnect(c *client, reason string) {
+	if h.opt.OnDisconnect != nil {
+		go h.opt.OnDisconnect(c.tag, reason)
+	}
+}
 
 // parseTopics: `?topics=a,b` → set; absent → nil (everything); present but empty → empty set (nothing).
 func (h *Hub) parseTopics(r *http.Request) (map[string]struct{}, bool) {
@@ -262,7 +303,7 @@ func (h *Hub) ServeStream(w http.ResponseWriter, r *http.Request, so StreamOptio
 
 	// Replay + registration under ONE lock: no event can fall between "replayed" and "live".
 	c := &client{ch: make(chan string, h.opt.ClientQueue), topics: topics, tag: so.Tag}
-	var replay []string
+	var replay, retainedBlocks []string
 	resync := ""
 	h.mu.Lock()
 	if len(h.clients) >= h.opt.MaxClients {
@@ -281,9 +322,11 @@ func (h *Hub) ServeStream(w http.ResponseWriter, r *http.Request, so StreamOptio
 		case *last >= h.nextID:
 			resync = "restart"
 			h.stats.Resyncs++
+			retainedBlocks = h.retainedFor(c)
 		case *last+1 < oldest:
 			resync = "gap"
 			h.stats.Resyncs++
+			retainedBlocks = h.retainedFor(c)
 		default:
 			h.stats.Resumed++
 			for _, e := range h.log {
@@ -292,6 +335,8 @@ func (h *Hub) ServeStream(w http.ResponseWriter, r *http.Request, so StreamOptio
 				}
 			}
 		}
+	} else {
+		retainedBlocks = h.retainedFor(c)
 	}
 	h.clients[c] = struct{}{}
 	h.stats.Connections++
@@ -299,13 +344,20 @@ func (h *Hub) ServeStream(w http.ResponseWriter, r *http.Request, so StreamOptio
 		h.stats.PeakClients = n
 	}
 	h.mu.Unlock()
+	if h.opt.OnConnect != nil {
+		h.opt.OnConnect(c.tag, len(replay) > 0 || (last != nil && resync == ""))
+	}
 	defer func() {
 		h.mu.Lock()
-		if _, ok := h.clients[c]; ok {
+		_, still := h.clients[c]
+		if still {
 			delete(h.clients, c)
 			close(c.ch)
 		}
 		h.mu.Unlock()
+		if still && h.opt.OnDisconnect != nil {
+			h.opt.OnDisconnect(c.tag, "client")
+		}
 	}()
 
 	hd := w.Header()
@@ -327,6 +379,22 @@ func (h *Hub) ServeStream(w http.ResponseWriter, r *http.Request, so StreamOptio
 	}
 	if resync != "" && !send(fmt.Sprintf("event: resync\ndata: {\"reason\":%q}\n\n", resync)) {
 		return
+	}
+	for _, p := range retainedBlocks {
+		if !send(p) {
+			return
+		}
+	}
+	if so.Snapshot != nil && (last == nil || resync != "") {
+		for _, e := range so.Snapshot() {
+			b, err := json.Marshal(e.Data)
+			if err != nil || !eventName.MatchString(e.Name) || !c.wants(e.Name) {
+				continue
+			}
+			if !send(fmt.Sprintf("event: %s\ndata: %s\n\n", e.Name, b)) {
+				return
+			}
+		}
 	}
 	for _, p := range replay {
 		if !send(p) {
@@ -354,4 +422,15 @@ func (h *Hub) ServeStream(w http.ResponseWriter, r *http.Request, so StreamOptio
 			return
 		}
 	}
+}
+
+// retainedFor lists the retained events this client may see (caller holds h.mu).
+func (h *Hub) retainedFor(c *client) []string {
+	var out []string
+	for ev, e := range h.retained {
+		if c.wants(ev) && (e.to == nil || e.to(c.tag)) {
+			out = append(out, e.block)
+		}
+	}
+	return out
 }
