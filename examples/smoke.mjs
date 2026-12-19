@@ -33,7 +33,7 @@ const publish = async (event, data, headers = auth) => {
         body: JSON.stringify({ event, data }),
         signal: AbortSignal.timeout(2000),
       });
-      if (!res.ok && headers === auth) console.log(`  ! publish ${event} -> HTTP ${res.status} ${(await res.clone().text()).slice(0, 120)}`);
+      if (headers === auth && (res.status >= 500 || res.status === 401 || res.status === 403)) console.log(`  ! publish ${event} -> HTTP ${res.status} ${(await res.clone().text()).slice(0, 120)}`);
       return res;
     } catch (e) {
       if (attempt >= 5 || e?.name !== 'TimeoutError') throw e;

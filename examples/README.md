@@ -6,6 +6,7 @@ works with `@gwakko/shared-sse` and with each other's tests.
 | | run | default port | notes |
 |---|---|---|---|
 | [`node/server.mjs`](node/server.mjs) | `node examples/node/server.mjs` | 3000 | Node ≥ 18, stdlib only |
+| [`node-hub/server.mjs`](node-hub/server.mjs) | `node examples/node-hub/server.mjs` | 3003 | the same contract on top of `@gwakko/shared-sse/server` (needs a built `dist/`) — auth, CORS and routes are yours, the stream half is the library |
 | [`go/`](go) | `cd examples/go && go run .` | 3001 | Go ≥ 1.22, stdlib only |
 | [`php/index.php`](php/index.php) | `PHP_CLI_SERVER_WORKERS=8 php -S 127.0.0.1:3002 examples/php/index.php` | 3002 | PHP ≥ 8.1, `pdo_sqlite` |
 
