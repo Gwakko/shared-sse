@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Release workflow: pushing a `vX.Y.Z` tag publishes to npm with provenance (needs the `NPM_TOKEN` secret).
 - **`fromSchemas({ event: schema })`** builds the `validate` option from zod-like schemas (optional strict allow-list).
 - **`debugInfo()`** diagnostic snapshot without secrets.
 - **SharedWorker liveness:** the worker pings its tabs; a tab silent for 60 s is dropped (the stream closes when none is left) and a frozen tab that wakes up rejoins automatically.

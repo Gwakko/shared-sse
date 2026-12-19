@@ -507,6 +507,8 @@ npm run test:e2e                   # real browser: tabs, leader handover, reload
 
 `test:e2e` drives Chromium through Playwright against the Node reference server (`e2e/`). Install a browser once with `npx playwright install chromium`, or reuse your Chrome: `E2E_CHANNEL=chrome npm run test:e2e`.
 
+Releases: bump `version` in `package.json` and `CHANGELOG.md`, commit, then `git tag vX.Y.Z && git push origin main vX.Y.Z`. The `Release` workflow checks the tag against `package.json`, runs the tests and publishes to npm with provenance. It needs the repository secret `NPM_TOKEN` (an npm Automation / publish-scoped token); without it publish by hand: `npm publish --access public`.
+
 See [`CHANGELOG.md`](CHANGELOG.md) for release notes.
 
 ## Ideas for further hardening (not implemented)
