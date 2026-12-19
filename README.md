@@ -79,10 +79,12 @@ await sse.connect();
 for await (const p of sse.stream('price', signal)) chart.add(p);
 ```
 
-React: `SharedEventSourceProvider`, `useSseEvent`, `useSseStatus`, `useSseLifecycle`, `useSseAuth` from `@gwakko/shared-sse/react`.
-Vue: `app.use(createSharedEventSource(url))`, then `useSseEvent`, `useSseStatus`, `useSseAuth` from `@gwakko/shared-sse/vue`.
-Svelte: `setSharedEventSource(url, options)`, then `sseEvent`, `sseStatus`, `sseAuth` stores from `@gwakko/shared-sse/svelte` ([details](#svelte)).
-Angular: `provideSharedEventSource(url, options)`, then `sseEvent`, `sseStatus`, `sseAuth`, `sse$` from `@gwakko/shared-sse/angular` ([details](#angular)).
+React: `SharedEventSourceProvider`, `useSseEvent`, `useSseList`, `useSseStatus`, `useSseLifecycle`, `useSseAuth` from `@gwakko/shared-sse/react`.
+Vue: `app.use(createSharedEventSource(url))`, then `useSseEvent`, `useSseList`, `useSseStatus`, `useSseAuth` from `@gwakko/shared-sse/vue`.
+**Lists:** `useSseList(event, { max = 100, newestFirst = false, interval = 50 })` (React/Vue) and `sseList(...)` (Angular signal, Svelte store) give the events of one name as a capped array (feed, notifications, log), updated once per burst via `onBatch`.
+
+Svelte: `setSharedEventSource(url, options)`, then `sseEvent`, `sseList`, `sseStatus`, `sseAuth` stores from `@gwakko/shared-sse/svelte` ([details](#svelte)).
+Angular: `provideSharedEventSource(url, options)`, then `sseEvent`, `sseList`, `sseStatus`, `sseAuth`, `sse$` from `@gwakko/shared-sse/angular` ([details](#angular)).
 
 ## API
 

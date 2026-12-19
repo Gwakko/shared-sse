@@ -2,6 +2,8 @@ import { inject, onScopeDispose, readonly, ref, shallowRef, type App, type Injec
 import { SharedEventSource } from '../../SharedEventSource';
 import type { ConnectionState, EventMap, EventMeta, SharedEventSourceOptions, TabRole } from '../../types';
 
+import { appendCapped, type ListOptions } from '../list';
+
 const KEY: InjectionKey<SharedEventSource> = Symbol('shared-sse');
 
 /**
@@ -43,6 +45,15 @@ export function useSseEvent<T = unknown>(event: string, callback?: (data: T, met
   return value as Readonly<Ref<T | undefined>>;
 }
 
+/** The events of one name as a growing, capped list (feed, notifications, log). Updates once per burst. */
+export function useSseList<T = unknown>(event: string, options: ListOptions = {}): Readonly<Ref<readonly T[]>> {
+  const sse = useSharedEventSource();
+  const list = shallowRef<readonly T[]>([]);
+  const off = sse.onBatch(event, (batch) => (list.value = appendCapped(list.value, batch.map((b) => b.data as T), options)), { interval: options.interval ?? 50 });
+  onScopeDispose(off);
+  return list;
+}
+
 /** Reactive connection status. */
 export function useSseStatus() {
   const sse = useSharedEventSource();
@@ -77,3 +88,5 @@ export function useSseAuth() {
 }
 
 export { SharedEventSource };
+
+export type { ListOptions } from '../list';

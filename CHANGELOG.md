@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- **List helpers** in every adapter: `useSseList` (React, Vue), `sseList` (Angular, Svelte) — a capped array of one event's payloads (`max`, `newestFirst`, `interval`), one update per burst.
 - **`onBatch(event, fn, { interval, maxSize, signal })`:** burst handling — events delivered as arrays, flushed on unsubscribe.
 - **`on` / `once` / `onAny` accept `{ signal }`** to unsubscribe on `AbortSignal` abort.
 - **`whenConnected({ timeout, signal })`:** promise of an open stream (rejects on timeout, abort, failure, close).

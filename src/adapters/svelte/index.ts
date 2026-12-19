@@ -3,6 +3,8 @@ import { readable, type Readable } from 'svelte/store';
 import { SharedEventSource } from '../../SharedEventSource';
 import type { ConnectionState, EventMap, EventMeta, SharedEventSourceOptions, TabRole } from '../../types';
 
+import { appendCapped, type ListOptions } from '../list';
+
 const KEY = Symbol('shared-sse');
 
 /**
@@ -39,6 +41,18 @@ export function sseEvent<T = unknown>(event: string, sse: SharedEventSource = ge
   });
 }
 
+/**
+ * The events of one name as a growing, capped list store (feed, notifications, log). Updates once per burst.
+ * The list starts empty when the first subscriber arrives and is dropped with the last one.
+ */
+export function sseList<T = unknown>(event: string, options: ListOptions = {}, sse: SharedEventSource = getSharedEventSource()): Readable<readonly T[]> {
+  return readable<readonly T[]>([], (set) => {
+    let list: readonly T[] = [];
+    set(list);
+    return sse.onBatch(event, (batch) => set((list = appendCapped(list, batch.map((b) => b.data as T), options))), { interval: options.interval ?? 50 });
+  });
+}
+
 /** Connection state and role as one store: `$status.state`, `$status.tabRole`. */
 export function sseStatus(sse: SharedEventSource = getSharedEventSource()): Readable<{ state: ConnectionState; tabRole: TabRole }> {
   return readable({ state: sse.state, tabRole: sse.tabRole }, (set) => {
@@ -56,3 +70,5 @@ export function sseAuth(sse: SharedEventSource = getSharedEventSource()): Readab
     return sse.onAuthChange((v) => set(v));
   });
 }
+
+export type { ListOptions } from '../list';

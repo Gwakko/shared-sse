@@ -12,6 +12,8 @@ import { Observable } from 'rxjs';
 import { SharedEventSource } from '../../SharedEventSource';
 import type { ConnectionState, EventMap, EventMeta, SharedEventSourceOptions, TabRole } from '../../types';
 
+import { appendCapped, type ListOptions } from '../list';
+
 export const SHARED_EVENT_SOURCE = new InjectionToken<SharedEventSource>('SharedEventSource');
 
 /**
@@ -54,6 +56,16 @@ export function sseEvent<T = unknown>(event: string, callback?: (data: T, meta: 
   return value.asReadonly();
 }
 
+/** The events of one name as a growing, capped list signal (feed, notifications, log). Updates once per burst. */
+export function sseList<T = unknown>(event: string, options: ListOptions = {}): Signal<readonly T[]> {
+  assertInInjectionContext(sseList);
+  const sse = injectSharedEventSource();
+  const list = signal<readonly T[]>([]);
+  const off = sse.onBatch(event, (batch) => list.update((l) => appendCapped(l, batch.map((b) => b.data as T), options)), { interval: options.interval ?? 50 });
+  inject(DestroyRef).onDestroy(off);
+  return list.asReadonly();
+}
+
 /** Connection state and role as signals (injection context). */
 export function sseStatus(): { state: Signal<ConnectionState>; tabRole: Signal<TabRole>; reconnect: () => void } {
   assertInInjectionContext(sseStatus);
@@ -87,3 +99,5 @@ export function sse$<T = unknown>(event: string, source?: SharedEventSource): Ob
   const sse = source ?? injectSharedEventSource();
   return new Observable((subscriber) => sse.on(event, (data: T, meta: EventMeta) => subscriber.next({ data, meta })));
 }
+
+export type { ListOptions } from '../list';

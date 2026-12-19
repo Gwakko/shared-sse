@@ -3,6 +3,8 @@ import { SharedEventSource } from '../../SharedEventSource';
 import type { ConnectionState, EventMap, EventMeta, SharedEventSourceOptions, TabRole } from '../../types';
 import type { SseError } from '../../errors';
 
+import { appendCapped, type ListOptions } from '../list';
+
 const SseContext = createContext<SharedEventSource | null>(null);
 
 interface Store {
@@ -81,6 +83,18 @@ export function useSseEvent<T = unknown>(event: string, callback?: (data: T, met
   return value;
 }
 
+/** The events of one name as a growing list (capped): a feed, notifications, a log. Updates once per burst. */
+export function useSseList<T = unknown>(event: string, options: ListOptions = {}): T[] {
+  const sse = useSharedEventSource();
+  const [list, setList] = useState<T[]>([]);
+  const { max, newestFirst, interval } = options;
+  useEffect(() => {
+    if (!sse) return;
+    return sse.onBatch(event, (batch) => setList((l) => appendCapped(l, batch.map((b) => b.data as T), { max, newestFirst })), { interval: interval ?? 50 });
+  }, [sse, event, max, newestFirst, interval]);
+  return list;
+}
+
 export interface SseStatus {
   state: ConnectionState;
   connected: boolean;
@@ -147,3 +161,5 @@ export function useSseAuth() {
 }
 
 export { SharedEventSource };
+
+export type { ListOptions } from '../list';

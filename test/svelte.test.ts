@@ -1,7 +1,7 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { get } from 'svelte/store';
 import { SharedEventSource } from '../src/SharedEventSource';
-import { getSharedEventSource, sseAuth, sseEvent, sseStatus } from '../src/adapters/svelte';
+import { getSharedEventSource, sseAuth, sseEvent, sseList, sseStatus } from '../src/adapters/svelte';
 import { scriptedFetch, sseResponse } from './helpers';
 
 const until = (fn: () => void) => vi.waitFor(fn, { timeout: 3000, interval: 10 });
@@ -46,6 +46,23 @@ describe('Svelte adapter', () => {
     s.push('event: price\nid: 1\ndata: 42\n\n');
     await until(() => expect(sse.latest('price')?.data).toBe(42));
     expect(get(sseEvent<number>('price', sse))).toBe(42);
+  });
+
+  it('sseList() collects events into a capped list, one update per burst', async () => {
+    const s = sseResponse();
+    const { sse } = make([s]);
+    await sse.connect();
+    await until(() => expect(sse.connected).toBe(true));
+    const updates: number[][] = [];
+    const unsub = sseList<number>('n', { max: 3, interval: 20 }, sse).subscribe((l) => updates.push([...l]));
+    s.push('event: n\nid: 1\ndata: 1\n\nevent: n\nid: 2\ndata: 2\n\nevent: n\nid: 3\ndata: 3\n\nevent: n\nid: 4\ndata: 4\n\n');
+    await until(() => expect(updates.at(-1)).toEqual([2, 3, 4]));
+    expect(updates).toEqual([[], [2, 3, 4]]);
+    unsub();
+    const newest: number[][] = [];
+    sseList<number>('n', { newestFirst: true, max: 2, interval: 20 }, sse).subscribe((l) => newest.push([...l]));
+    s.push('event: n\nid: 5\ndata: 5\n\nevent: n\nid: 6\ndata: 6\n\nevent: n\nid: 7\ndata: 7\n\n');
+    await until(() => expect(newest.at(-1)).toEqual([7, 6]));
   });
 
   it('sseStatus() follows state and role', async () => {

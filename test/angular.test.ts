@@ -7,6 +7,7 @@ import {
   sse$,
   sseAuth,
   sseEvent,
+  sseList,
   sseStatus,
 } from '../src/adapters/angular';
 import { scriptedFetch, sseResponse } from './helpers';
@@ -51,6 +52,17 @@ describe('Angular adapter', () => {
     await until(() => expect(sse.latest('price')?.data).toBe(42));
     const sig = runInInjectionContext(root, () => sseEvent<number>('price'));
     expect(sig()).toBe(42);
+  });
+
+  it('sseList() is a capped list signal fed per burst', async () => {
+    const s = sseResponse();
+    const root = app(scriptedFetch([s]));
+    const sse = root.get(SHARED_EVENT_SOURCE);
+    await until(() => expect(sse.connected).toBe(true));
+    const list = runInInjectionContext(root, () => sseList<number>('n', { max: 2, interval: 20 }));
+    expect(list()).toEqual([]);
+    s.push('event: n\nid: 1\ndata: 1\n\nevent: n\nid: 2\ndata: 2\n\nevent: n\nid: 3\ndata: 3\n\n');
+    await until(() => expect(list()).toEqual([2, 3]));
   });
 
   it('sseEvent() is a readonly signal with the latest value and runs the callback', async () => {
