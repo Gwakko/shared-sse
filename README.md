@@ -22,6 +22,10 @@ The leader owns the stream. If it closes or dies, another tab takes over and **r
 - [What is fixed vs. native `EventSource`](#what-is-fixed-vs-native-eventsource)
 - [Storage providers (injectable persistence)](#storage-providers-injectable-persistence)
 - [Reference servers](#reference-servers)
+  - [Node.js server](#nodejs-server)
+  - [Go server](#go-server)
+  - [PHP server](#php-server)
+  - [Two-tab demo and contract test](#two-tab-demo-and-contract-test)
 - [Server checklist](#server-checklist)
 - [Leader election: Web Locks vs BroadcastChannel](#leader-election-web-locks-vs-broadcastchannel)
 - [Pausing in the background](#pausing-in-the-background)
@@ -30,6 +34,7 @@ The leader owns the stream. If it closes or dies, another tab takes over and **r
   - [Reserved event names](#reserved-event-names)
 - [Development](#development)
 - [Ideas for further hardening (not implemented)](#ideas-for-further-hardening-not-implemented)
+
 
 
 
@@ -188,7 +193,40 @@ the group always beats a stored one.
 
 ## Reference servers
 
-Node.js, Go and PHP servers implementing the full server checklist, plus a contract test and a two-tab demo page: see [`examples/`](examples/README.md).
+Three dependency-free servers in [`examples/`](examples/README.md) implement the same contract (Bearer auth, ids, `Last-Event-ID` replay, `resync`, keep-alives, `retry:`, CORS, `POST /publish`), so the client works against any of them. Full contract, environment variables and production notes: [`examples/README.md`](examples/README.md).
+
+### Node.js server
+
+```bash
+node examples/node/server.mjs          # :3000, Node ≥ 18, stdlib only
+```
+
+### Go server
+
+```bash
+cd examples/go && go run .             # :3001, Go ≥ 1.22, stdlib only
+```
+
+### PHP server
+
+```bash
+PHP_CLI_SERVER_WORKERS=8 php -S 127.0.0.1:3002 examples/php/index.php   # :3002, PHP ≥ 8.1, pdo_sqlite
+php examples/php/ticker.php            # optional demo `tick` events
+```
+
+### Two-tab demo and contract test
+
+```bash
+npm run build
+ALLOWED_ORIGIN=http://localhost:8080 node examples/node/server.mjs &    # any of the three servers
+python3 -m http.server 8080 &
+open http://localhost:8080/examples/client/                             # open in 2+ tabs, Connect in each
+curl localhost:3000/health                                              # {"ok":true,"clients":1} — ONE connection
+
+BUFFER_SIZE=20 ORIGIN=http://localhost:8080 node examples/smoke.mjs http://127.0.0.1:3000   # contract test
+```
+
+Writing a server in another language? Make `examples/smoke.mjs` pass against it.
 
 ## Server checklist
 
