@@ -1,6 +1,6 @@
 {
   "name": "@gwakko/shared-sse",
-  "version": "0.1.3",
+  "version": "0.2.0",
   "description": "Share ONE Server-Sent Events connection across browser tabs — leader election, BroadcastChannel fan-out, hardened fetch-based transport with sane reconnect",
   "type": "module",
   "main": "./dist/index.cjs",

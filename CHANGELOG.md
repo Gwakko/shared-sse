@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
 - **Proactive token refresh:** option `tokenRefresh` (`leadTime`, `expiresAt`, `minInterval`); the leader reconnects with a fresh token before the JWT expires instead of waiting for a 401.
 - **Metrics:** `sse.metrics` snapshot (counters + fan-out latency) and `onMetric` push hook.
 
