@@ -1,0 +1,19 @@
+# Changelog
+
+## 0.1.2
+- Docs: README with table of contents, API reference, complete options table; changelog.
+- Test: the Web Locks election timing check no longer depends on machine speed.
+
+## 0.1.1
+Fixes from the code review:
+- **Election:** tabs opened a few ms apart could both become leader (BroadcastChannel election). Candidates now answer later tabs with an addressed `REJECT`, remember foreign elections, and a leader demotes on a heartbeat from a lower id. A leader stepped down by `STEP_DOWN` keeps watching for a leader.
+- **Parser:** the last-event-id is committed when the event is dispatched, not at the `id:` line; a connection cut mid-event no longer advances the resume cursor.
+- **Logout:** after `deauthenticate()` a refocus no longer restarts the stream without a token (no `failed` state, no leadership churn).
+- **Late joiners:** the leader's `HELLO` reply is addressed to the joining tab, so N followers no longer cause N reconnects.
+- **Server restarts:** new option `resyncEvent` (default `'resync'`): on that event the dedupe window and the stored/in-memory cursor are reset, so reused ids are delivered. Empty `id:` values are never used for deduplication. **Servers that restart their id counter should send `event: resync`.**
+- **Reserved names:** server events starting with `$` are ignored; `onSync` keys are namespaced (`$sync:`), so a server cannot fire lifecycle or sync handlers.
+- `stream()` ends when the instance is disposed.
+- Examples: PHP event-name regex rejects a trailing newline (SSE field injection); Node example has a deadline for POST bodies.
+
+## 0.1.0
+Initial release: shared SSE connection across tabs (Web Locks / BroadcastChannel election), hardened fetch transport, `pauseWhenHidden`, injectable storage providers, React and Vue adapters, reference servers (Node, Go, PHP).
