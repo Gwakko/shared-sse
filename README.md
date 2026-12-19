@@ -480,6 +480,7 @@ new SharedEventSource('/api/stream', { pauseWhenHidden: 60_000 });
 
 - Events without `id:` cannot be resumed or de-duplicated across a leader handover (small gap possible). Send ids.
 - Runtime tokens (`authenticate()`) are kept **in memory** and shared with other tabs over a same-origin BroadcastChannel so any tab can become leader. Anything able to run script on your origin can already read them from storage; don't use this for cross-origin isolation.
+- **Safari + `worker`:** WebKit ends a SharedWorker together with the tab that created it; the stream of the remaining tabs then stays down until a tab creates the worker again (open or reload one). Chromium and Firefox keep it alive. Prefer the default tab election if Safari matters.
 - Without `BroadcastChannel` (very old browsers) each tab degrades to its own connection instead of crashing.
 
 ### Server restarts that reuse ids
@@ -506,7 +507,7 @@ npm run test:e2e                   # real browser: tabs, leader handover, reload
 ./scripts/smoke-all.sh             # contract test against the Node, Go and PHP reference servers
 ```
 
-`test:e2e` drives Chromium through Playwright against the Node reference server (`e2e/`). Install a browser once with `npx playwright install chromium`, or reuse your Chrome: `E2E_CHANNEL=chrome npm run test:e2e`.
+`test:e2e` drives Chromium through Playwright (also `E2E_BROWSER=firefox` / `webkit`; CI runs all three) against the Node reference server (`e2e/`). Install a browser once with `npx playwright install chromium`, or reuse your Chrome: `E2E_CHANNEL=chrome npm run test:e2e`.
 
 Releases: bump `version` in `package.json` and `CHANGELOG.md`, commit, then `git tag vX.Y.Z && git push origin main vX.Y.Z`. The `Release` workflow checks the tag against `package.json`, runs the tests and publishes to npm with provenance. It needs the repository secret `NPM_TOKEN` (an npm Automation / publish-scoped token); without it publish by hand: `npm publish --access public`.
 
@@ -514,4 +515,4 @@ See [`CHANGELOG.md`](CHANGELOG.md) for release notes.
 
 ## Ideas for further hardening (not implemented)
 
-more browsers in e2e (Firefox, WebKit), bfcache and `pauseWhenHidden` scenarios.
+bfcache and `pauseWhenHidden` e2e scenarios; making the SharedWorker transport survive Safari ending the worker together with its creating tab.
