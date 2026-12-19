@@ -131,6 +131,52 @@ describe('SharedEventSource — sharing', () => {
     expect(({} as any).polluted).toBeUndefined();
   });
 
+  it('tabs that start a few ms apart still open exactly ONE connection', async () => {
+    // Election window (100 ms) comfortably above bus latency, as with the 200 ms default.
+    // Staggers up to 24 ms cross the point where the later tab starts AFTER the earlier
+    // tab's ELECTION has already been delivered — the case the old tie-break missed.
+    for (const [trial, gap] of [4, 10, 16, 20, 24].entries()) {
+      const f = scriptedFetch([sseResponse(), sseResponse(), sseResponse()]);
+      const ch = `stagger-${n++}-${trial}`;
+      const tabs: SharedEventSource<any>[] = [];
+      const ps: Promise<void>[] = [];
+      for (let i = 0; i < 3; i++) {
+        const t = tab(f, { electionTimeout: 100 }, ch).sse;
+        tabs.push(t);
+        ps.push(t.connect());
+        await new Promise((r) => setTimeout(r, gap));
+      }
+      await Promise.all(ps);
+      await new Promise((r) => setTimeout(r, 300));
+      expect(tabs.filter((t) => t.tabRole === 'leader'), `trial ${trial} (+${gap} ms)`).toHaveLength(1);
+      expect(f.calls, `trial ${trial} (+${gap} ms)`).toHaveLength(1);
+      tabs.forEach((t) => t.disconnect());
+    }
+  });
+
+  it('even if the window is too short for the bus (split-brain), the group converges to ONE open stream', async () => {
+    for (let trial = 0; trial < 4; trial++) {
+      const streams = [sseResponse(), sseResponse(), sseResponse()];
+      const f = scriptedFetch(streams);
+      const ch = `converge-${n++}-${trial}`;
+      const tabs: SharedEventSource<any>[] = [];
+      const ps: Promise<void>[] = [];
+      for (let i = 0; i < 3; i++) {
+        // 3 ms election window << bus latency: elections can't see each other, several tabs win.
+        const t = tab(f, { electionTimeout: 3, leaderHeartbeat: 30 }, ch).sse;
+        tabs.push(t);
+        ps.push(t.connect());
+        await new Promise((r) => setTimeout(r, 6));
+      }
+      await Promise.all(ps);
+      await new Promise((r) => setTimeout(r, 400)); // several heartbeats: the split must heal
+      const opened = streams.slice(0, f.calls.length);
+      expect(tabs.filter((t) => t.tabRole === 'leader'), `trial ${trial}`).toHaveLength(1);
+      expect(opened.filter((s) => !s.cancelled), `trial ${trial}: streams still open`).toHaveLength(1);
+      tabs.forEach((t) => t.disconnect());
+    }
+  });
+
   it('two different URLs do not share an election', async () => {
     const f1 = scriptedFetch([sseResponse()]);
     const f2 = scriptedFetch([sseResponse()]);

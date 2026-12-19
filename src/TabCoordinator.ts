@@ -40,6 +40,13 @@ export class TabCoordinator implements Disposable {
    * Calling it makes this tab yield and become a follower.
    */
   private electionAbort: (() => void) | null = null;
+  /**
+   * Elections announced by OTHER tabs that may still be in flight. A tab that
+   * starts electing a few ms after another one must know about it: the other
+   * tab's ELECTION message already went by while we weren't listening for a
+   * tie-break, so without this both tabs win their timers and lead forever.
+   */
+  private foreignElections = new Map<string, number>();
 
   private readonly electionTimeout: number;
   private readonly heartbeatInterval: number;
@@ -64,16 +71,31 @@ export class TabCoordinator implements Disposable {
       this.bus.subscribe<{ tabId: string }>(COORD.ELECTION, (msg) => {
         if (this._isLeader) {
           this.bus.publish(COORD.REJECT, { tabId: this.tabId });
-        } else if (this.electionAbort && msg.tabId < this.tabId) {
-          this.electionAbort();
+          return;
+        }
+        this.foreignElections.set(msg.tabId, Date.now());
+        if (this.electionAbort) {
+          if (msg.tabId < this.tabId) {
+            this.electionAbort(); // a lower id is racing me: it wins
+          } else if (msg.tabId > this.tabId) {
+            // A tab that opened mid-election has no way to hear MY announcement (its channel
+            // didn't exist yet), so tell it directly that a lower id is ahead of it.
+            this.bus.publish(COORD.REJECT, { tabId: this.tabId, to: msg.tabId });
+          }
         }
       }),
     );
 
     // Listen for heartbeats
     this.cleanups.push(
-      this.bus.subscribe<{ tabId: string }>(COORD.HEARTBEAT, () => {
+      this.bus.subscribe<{ tabId: string }>(COORD.HEARTBEAT, (msg) => {
         this.lastHeartbeat = Date.now();
+        // Another tab claims leadership while we also lead: a split-brain the
+        // election couldn't prevent (frozen tab, timer skew). Resolve it the
+        // same way elections are resolved — the lowest tabId keeps the role.
+        if (this._isLeader && !this.disposed && msg?.tabId !== this.tabId && msg?.tabId < this.tabId) {
+          this.demote();
+        }
       }),
     );
 
@@ -119,6 +141,13 @@ export class TabCoordinator implements Disposable {
   async elect(): Promise<void> {
     if (this.disposed) return;
 
+    // A lower-id candidate announced itself within the election window and is
+    // about to win: yield now instead of racing it.
+    if (this.lowerCandidateInFlight()) {
+      this.startLeaderCheck();
+      return;
+    }
+
     return new Promise<void>((resolve) => {
       let settled = false;
 
@@ -140,13 +169,36 @@ export class TabCoordinator implements Disposable {
 
       // A live leader rejected us, OR a lower-tabId concurrent candidate
       // pre-empted us — either way we step back and become a follower.
-      const unsub = this.bus.subscribe(COORD.REJECT, () => finish(false));
+      // A leader's REJECT has no `to` (everyone yields); a candidate's REJECT is addressed.
+      const unsub = this.bus.subscribe<{ to?: string }>(COORD.REJECT, (m) => {
+        if (!m?.to || m.to === this.tabId) finish(false);
+      });
       this.electionAbort = () => finish(false);
 
       this.bus.publish(COORD.ELECTION, { tabId: this.tabId });
 
       const timer = setTimeout(() => finish(true), this.electionTimeout);
     });
+  }
+
+  /** True if another tab with a lower id started electing less than one window ago. */
+  private lowerCandidateInFlight(): boolean {
+    const now = Date.now();
+    let found = false;
+    for (const [id, at] of this.foreignElections) {
+      if (now - at >= this.electionTimeout) this.foreignElections.delete(id);
+      else if (id < this.tabId) found = true;
+    }
+    return found;
+  }
+
+  /** Give up leadership WITHOUT announcing it (the other leader is already running). */
+  private demote(): void {
+    if (!this._isLeader) return;
+    this._isLeader = false;
+    this.stopHeartbeat();
+    this.startLeaderCheck(); // we're a follower now: watch the winner and take over if it dies
+    for (const fn of this.onLoseLeadershipFns) fn();
   }
 
   abdicate(): void {
