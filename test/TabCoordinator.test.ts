@@ -138,3 +138,22 @@ describe('TabCoordinator — a split that does happen heals itself', () => {
     expect(a.events).toEqual(['lead']);
   });
 });
+
+describe('TabCoordinator — STEP_DOWN', () => {
+  it('a demoted leader keeps watching: with nobody else leading it takes over again', async () => {
+    const ch = `tc${++n}`;
+    const a = make(ch, 'a');
+    await a.c.elect();
+    expect(a.c.isLeader).toBe(true);
+    // A tab that is not a coordinator (e.g. one that crashed right after asking) steps the leader down.
+    const other = new MessageBus(ch, 'zz');
+    disposables.push(other);
+    other.publish('coord:step-down' as any, { tabId: 'zz' });
+    await sleep(20);
+    expect(a.events).toEqual(['lead', 'lose']);
+    // Without startLeaderCheck() nobody would ever lead again.
+    await sleep(1500);
+    expect(a.c.isLeader).toBe(true);
+    expect(a.events).toEqual(['lead', 'lose', 'lead']);
+  });
+});

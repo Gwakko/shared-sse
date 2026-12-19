@@ -125,11 +125,7 @@ export class TabCoordinator implements Disposable {
     // elect at once and risk split-brain).
     this.cleanups.push(
       this.bus.subscribe(COORD.STEP_DOWN, () => {
-        if (this._isLeader && !this.disposed) {
-          this._isLeader = false;
-          this.stopHeartbeat();
-          for (const fn of this.onLoseLeadershipFns) fn();
-        }
+        if (!this.disposed) this.demote(); // also resume watching the new leader
       }),
     );
   }
