@@ -104,9 +104,9 @@ interface Client {
   keepAlive: ReturnType<typeof setInterval> | null;
 }
 
-export interface SseHub {
+export interface SseHub<TEvents extends Record<string, unknown> = Record<string, unknown>> {
   /** Number the event, buffer it, send it to every matching stream. Returns the id. Throws on an invalid event name. */
-  publish(event: string, data?: unknown, options?: PublishOptions): number;
+  publish<K extends keyof TEvents & string>(event: K, data?: TEvents[K], options?: PublishOptions): number;
   /**
    * Answer a `GET` stream request. Replies 400 (bad topics) / 503 (busy) itself; returns `true` when
    * the stream was opened. Authenticate BEFORE calling this.
@@ -152,7 +152,11 @@ function audience(to: PublishOptions['to']): ((tag: unknown) => boolean) | undef
   return (tag) => tag === to;
 }
 
-export function createSseHub(options: SseHubOptions = {}): SseHub {
+/**
+ * Pass the event map you also give the client (`SharedEventSource<Events>`) and `publish()` is checked
+ * against it: `createSseHub<Events>()` → `hub.publish('price', { v: 1 })` must match `Events['price']`.
+ */
+export function createSseHub<TEvents extends Record<string, unknown> = Record<string, unknown>>(options: SseHubOptions = {}): SseHub<TEvents> {
   const bufferSize = Math.max(1, options.bufferSize ?? 1000);
   const keepAliveMs = options.keepAliveMs ?? 15_000;
   const retryMs = options.retryMs ?? 3000;
@@ -204,7 +208,7 @@ export function createSseHub(options: SseHubOptions = {}): SseHub {
   }
 
   return {
-    publish(event, data = null, pub = {}) {
+    publish(event: string, data: unknown = null, pub: PublishOptions = {}) {
       if (!EVENT_NAME.test(event)) throw new Error(`Invalid event name: ${event}`);
       stats.published++;
       const id = nextId++;

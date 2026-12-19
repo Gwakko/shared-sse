@@ -310,3 +310,17 @@ describe('server hub — respond(Request): Response', () => {
     expect(done).toBe(true);
   });
 });
+
+describe('server hub — typed events', () => {
+  it('checks publish() against the event map at compile time (and still works at runtime)', () => {
+    type Events = { price: { v: number }; ping: null };
+    const typed = createSseHub<Events>();
+    expect(typed.publish('price', { v: 1 })).toBe(1);
+    // @ts-expect-error wrong payload type
+    typed.publish('price', { v: 'x' });
+    // @ts-expect-error event not in the map
+    typed.publish('nope', 1);
+    const loose = createSseHub();
+    expect(loose.publish('anything', { a: 1 })).toBe(1);
+  });
+});

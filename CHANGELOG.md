@@ -2,6 +2,7 @@
 
 ## Unreleased
 - Server hub: `respond(request, options)` — `Request` → streaming `Response` for Bun, Deno, Hono, Next.js/Remix route handlers.
+- Server hub: `createSseHub<Events>()` type-checks `publish()` against your event map.
 
 ## 0.10.0
 - Server hub: per-user events — `handle(req, res, { tag })` and `publish(event, data, { to })` (value, array or predicate), applied to live delivery and replay; `hub.disconnect(match)` / `hub.count(match)`.
