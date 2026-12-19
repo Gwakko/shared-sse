@@ -251,6 +251,14 @@ export interface SharedEventSourceOptions<TEvents extends EventMap = EventMap>
    * Per tab; must be cheap; exceptions are isolated.
    */
   onMetric?: (event: MetricEvent) => void;
+  /**
+   * Detect lost events: with sequential numeric ids (`id: 41`, `id: 42`, …) a jump ahead means events
+   * were missed (the server's replay buffer overflowed, a proxy dropped data). Called with the gap;
+   * also counted in `metrics.counters.gaps`. Typical reaction: refetch the state.
+   * Only meaningful when ids are consecutive: server-side `topics` filtering skips ids on purpose,
+   * so detection is off while topics are in use. Per tab; exceptions are isolated.
+   */
+  onGap?: (gap: { expected: number; got: number; missed: number; event: string }) => void;
   /** Phantom field that carries the event map type. */
   readonly __events?: TEvents;
 }

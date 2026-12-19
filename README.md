@@ -200,6 +200,7 @@ export class OrdersComponent {
 | `pauseWhenHidden` | off | ms all tabs must stay hidden before the stream is closed (try 30 000 – 300 000) |
 | `pageVisibility` | `document` | `{ hidden, onChange(fn) }` override for Electron / tests |
 | `storage` / `persist` | none | injectable persistence, see [Storage providers](#storage-providers-injectable-persistence) |
+| `onGap` | – | `({ expected, got, missed, event }) => void` — called when numeric ids skip ahead (events were lost: buffer overflow, a dropping proxy); refetch your state there. Off while `topics` filter the ids (they skip ids on purpose). Counted in `metrics.counters.gaps` |
 | `fetch` / `locks` | globals | inject for tests, polyfills, native runtimes |
 | `method` / `body` | GET | POST streams (e.g. LLM APIs) work too |
 | `reconnect` | `true` | `false` = one attempt, no automatic retries |
@@ -356,6 +357,7 @@ sse.metrics;
 | `leaderTerms` | times **this tab** became leader — high values mean leadership churn |
 | `streamDrops` | items dropped from a full `stream()` queue (slow consumer) |
 | `rejected` | events refused by your `validate()` |
+| `gaps` | jumps in numeric ids reported to `onGap` |
 | `fanoutLatencyMs` | leader receipt → this tab's handlers (the BroadcastChannel hop) |
 
 Every tab counts what it saw, so sum or sample from the leader tab if you need one number per browser.

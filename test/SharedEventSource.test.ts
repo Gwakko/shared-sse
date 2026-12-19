@@ -1462,3 +1462,40 @@ describe('SharedEventSource — pause() / resume()', () => {
     expect(b.paused).toBe(false);
   });
 });
+
+describe('SharedEventSource — onGap()', () => {
+  it('reports skipped numeric ids once per jump, counts them, ignores resync and non-numeric ids', async () => {
+    const s = sseResponse();
+    const gaps: unknown[] = [];
+    const { sse } = tab([s], { onGap: (g) => gaps.push(g) });
+    await sse.connect();
+    await until(() => expect(sse.connected).toBe(true));
+    s.push('event: m\nid: 1\ndata: 1\n\nevent: m\nid: 2\ndata: 2\n\n'); // consecutive: fine
+    s.push('event: m\nid: 5\ndata: 5\n\n'); // 3 and 4 never arrived
+    await until(() => expect(gaps).toEqual([{ expected: 3, got: 5, missed: 2, event: 'm' }]));
+    s.push('event: m\nid: 6\ndata: 6\n\n');
+    s.push('event: resync\ndata: {}\n\nevent: m\nid: 100\ndata: 1\n\n'); // ids restarted: not a gap
+    s.push('event: m\nid: abc\ndata: 1\n\nevent: m\nid: 101\ndata: 1\n\n');
+    await until(() => expect(sse.lastEventId).toBe('101'));
+    expect(gaps).toHaveLength(1);
+    expect(sse.metrics.counters.gaps).toBe(1);
+  });
+
+  it('is off while server-side topics filter the ids, and a throwing handler is isolated', async () => {
+    const s = sseResponse();
+    const gaps: unknown[] = [];
+    const { sse } = tab([s, sseResponse()], { topics: ['m'], onGap: (g) => gaps.push(g) });
+    await sse.connect();
+    await until(() => expect(sse.connected).toBe(true));
+    s.push('event: m\nid: 1\ndata: 1\n\nevent: m\nid: 9\ndata: 9\n\n');
+    await until(() => expect(sse.lastEventId).toBe('9'));
+    expect(gaps).toEqual([]);
+
+    const s2 = sseResponse();
+    const t2 = tab([s2], { onGap: () => { throw new Error('boom'); } }).sse;
+    await t2.connect();
+    await until(() => expect(t2.connected).toBe(true));
+    s2.push('event: m\nid: 1\ndata: 1\n\nevent: m\nid: 5\ndata: 5\n\n');
+    await until(() => expect(t2.lastEventId).toBe('5')); // delivery went on
+  });
+});

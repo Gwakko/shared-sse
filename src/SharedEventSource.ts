@@ -55,6 +55,7 @@ export interface BatchOptions extends ListenOptions {
   maxSize?: number;
 }
 
+const NUMERIC_ID = /^\d{1,15}$/;
 const MAX_LATEST_EVENTS = 200;
 const WORKER_READY_TIMEOUT_MS = 3000;
 const WORKER_SILENCE_MS = 35_000; // the worker pings every 15 s; ~2 missed pings = it is gone
@@ -1062,6 +1063,18 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
       this._metrics.inc('duplicates');
       this.log.debug('[SharedSSE] dropped duplicate', m.id);
       return;
+    }
+    if (!replayed && this.options.onGap && !this.topicsEnabled && m.id && NUMERIC_ID.test(m.id) && this._lastEventId && NUMERIC_ID.test(this._lastEventId)) {
+      const expected = Number(this._lastEventId) + 1;
+      const got = Number(m.id);
+      if (got > expected) {
+        this._metrics.inc('gaps');
+        try {
+          this.options.onGap({ expected, got, missed: got - expected, event: m.event });
+        } catch (e) {
+          this.log.error('[SharedSSE] onGap threw', e);
+        }
+      }
     }
     if (!replayed && m.lastEventId !== undefined) {
       this._lastEventId = m.lastEventId;
