@@ -1321,3 +1321,29 @@ describe('SharedEventSource — whenConnected()', () => {
     await expect(t3.whenConnected()).rejects.toMatchObject({ code: 'closed' });
   });
 });
+
+describe('SharedEventSource — on/once/onAny with { signal }', () => {
+  it('unsubscribes when the signal aborts; an already-aborted signal never subscribes', async () => {
+    const s = sseResponse();
+    const { sse } = tab([s]);
+    await sse.connect();
+    await until(() => expect(sse.connected).toBe(true));
+    const ac = new AbortController();
+    const a: unknown[] = [], b: unknown[] = [], c: unknown[] = [], d: unknown[] = [];
+    sse.on('m', (x) => a.push(x), { signal: ac.signal });
+    sse.once('m', (x) => b.push(x), { signal: ac.signal });
+    sse.onAny((x) => c.push(x), { signal: ac.signal });
+    const dead = new AbortController();
+    dead.abort();
+    sse.on('m', (x) => d.push(x), { signal: dead.signal });
+    s.push('event: m\nid: 1\ndata: 1\n\n');
+    await until(() => expect(a).toEqual([1]));
+    expect(b).toEqual([1]);
+    ac.abort();
+    s.push('event: m\nid: 2\ndata: 2\n\n');
+    await new Promise((r) => setTimeout(r, 60));
+    expect(a).toEqual([1]);
+    expect(c).toEqual([1]);
+    expect(d).toEqual([]);
+  });
+});
