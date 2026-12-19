@@ -324,3 +324,43 @@ describe('server hub — typed events', () => {
     expect(loose.publish('anything', { a: 1 })).toBe(1);
   });
 });
+
+describe('server hub — retain', () => {
+  it('sends the newest retained event per name to fresh and resynced clients, honouring topics and audience', async () => {
+    hub = createSseHub({ keepAliveMs: 50, retain: ['price', 'note'] });
+    server = createServer((req, res) => hub.handle(req, res, { tag: new URL(req.url!, 'http://x').searchParams.get('user') }));
+    server.on('connection', (s) => {
+      sockets.add(s);
+      s.on('close', () => sockets.delete(s));
+    });
+    await new Promise<void>((r) => server!.listen(0, '127.0.0.1', r));
+    const url = `http://127.0.0.1:${(server!.address() as AddressInfo).port}/stream`;
+    hub.publish('price', 1);
+    hub.publish('price', 2); // only the newest is kept
+    hub.publish('note', 'for alice', { to: 'alice' });
+    hub.publish('other', 'not retained');
+
+    const alice = client(`${url}?user=alice`);
+    await until(() => expect(alice.got.map((m) => `${m.event}=${m.data}`)).toEqual(['price=2', 'note="for alice"']));
+    expect(alice.got.every((m) => !m.id)).toBe(true); // no ids: the cursor stays untouched
+    const bob = client(`${url}?user=bob`);
+    await until(() => expect(bob.got.map((m) => m.event)).toEqual(['price'])); // the note is not his
+    const topical = client(`${url}?user=alice&topics=note`);
+    await until(() => expect(topical.got.map((m) => m.event)).toEqual(['note']));
+
+    const resumed = client(`${url}?user=bob`, { lastEventId: '4' }); // valid cursor: replay only
+    await until(() => expect(resumed.c.state).toBe('connected'));
+    await new Promise((r) => setTimeout(r, 60));
+    expect(resumed.got).toEqual([]);
+    const stale = client(`${url}?user=bob`, { lastEventId: '999' });
+    await until(() => expect(stale.got.map((m) => m.event)).toEqual(['resync', 'price']));
+  });
+
+  it('retain: true keeps every name', async () => {
+    const url = await start({ retain: true });
+    hub.publish('a', 1);
+    hub.publish('b', 2);
+    const c = client(url);
+    await until(() => expect(c.got.map((m) => m.event)).toEqual(['a', 'b']));
+  });
+});

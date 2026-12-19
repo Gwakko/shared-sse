@@ -372,6 +372,8 @@ It numbers events, keeps a ring buffer, replays after `Last-Event-ID`, sends `re
 
 **Initial state:** `hub.handle(req, res, { snapshot: () => [{ event: 'price', data: current }] })` sends the current state to a stream that has no valid cursor (a fresh client, or after `resync`), without ids, so the client needs no separate fetch and its cursor is untouched. Topics are respected.
 
+**Retained events:** `createSseHub({ retain: ['price', 'config'] })` (or `retain: true`) keeps the newest event of those names and sends it to a stream without a valid cursor (fresh client, or after `resync`), like MQTT retained messages — state-like feeds need no separate fetch or `snapshot`. Sent without ids; respects `topics` and `to`.
+
 **Per-user events:** give each stream a `tag` from your authenticated session (`hub.handle(req, res, { tag: user.id })`) and target events with `hub.publish('notice', data, { to: 'u42' })`; `to` is a value, an array of values or a predicate `(tag) => boolean`. It is enforced for live delivery and for replay. On logout or a revoked token, `hub.disconnect(user.id)` ends that user's streams (clients reconnect and your authentication refuses them); `hub.count(match)` counts them. Streams then see non-consecutive ids, so do not combine this with the client's `onGap`.
 
 It does **not** do authentication, CORS or routing: do those before `handle()`. `publish()` throws on an event name that is not `[A-Za-z0-9._:-]{1,64}`. One process = one hub: with several instances you need a shared log (see the [PHP server](#php-server) for a SQLite-backed one).

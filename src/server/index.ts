@@ -45,6 +45,13 @@ export interface SseHubOptions {
   maxClients?: number;
   /** Max names in `?topics=`. Default 100. */
   maxTopics?: number;
+  /**
+   * Keep the newest event of these names (or of every name, `true`) and send it to a stream with no
+   * valid cursor (a fresh client, or after `resync`) — like MQTT retained messages. State-like feeds
+   * (`price`, `presence`, `config`) then need no separate fetch or `snapshot`. Sent WITHOUT ids, so the
+   * cursor is untouched; respects `topics` and `publish`'s `to`.
+   */
+  retain?: true | string[];
   /** A stream opened (after replay was queued). Exceptions are swallowed. */
   onConnect?: (info: { tag: unknown; resumed: boolean }) => void;
   /** A stream ended. `reason`: the client left, it was too slow (`slow`), or you ended it (`closed`). */
@@ -166,6 +173,9 @@ export function createSseHub<TEvents extends Record<string, unknown> = Record<st
   let nextId = 1;
   const log: { id: number; event: string; block: string; to?: (tag: unknown) => boolean }[] = [];
   const clients = new Set<Client>();
+  const retainAll = options.retain === true;
+  const retainNames = new Set(Array.isArray(options.retain) ? options.retain : []);
+  const retained = new Map<string, { chunk: string; to?: (tag: unknown) => boolean }>();
   const stats = { published: 0, peakClients: 0, connections: 0, resumed: 0, resyncs: 0, slowDrops: 0, refused: 0 };
   const notify = <K extends 'onConnect' | 'onDisconnect'>(name: K, info: Parameters<NonNullable<SseHubOptions[K]>>[0]): void => {
     try {
@@ -216,6 +226,10 @@ export function createSseHub<TEvents extends Record<string, unknown> = Record<st
       const block = `id: ${id}\nevent: ${event}\ndata: ${JSON.stringify(data) ?? 'null'}\n\n`;
       const to = audience(pub.to);
       log.push({ id, event, block, to });
+      if (retainAll || retainNames.has(event)) {
+        retained.delete(event); // keep Map order = recency
+        retained.set(event, { chunk: `event: ${event}\ndata: ${JSON.stringify(data) ?? 'null'}\n\n`, to });
+      }
       if (log.length > bufferSize) log.shift();
       for (const c of [...clients]) if ((!c.topics || c.topics.has(event)) && (!to || to(c.tag))) send(c, block);
       return id;
@@ -239,6 +253,10 @@ export function createSseHub<TEvents extends Record<string, unknown> = Record<st
       res.write(`retry: ${retryMs}\n\n`);
 
       const sendSnapshot = (): void => {
+        for (const [event, r] of retained) {
+          if ((topics && !topics.has(event)) || (r.to && !r.to(client.tag))) continue;
+          res.write(r.chunk);
+        }
         const snap = typeof opts.snapshot === 'function' ? opts.snapshot() : opts.snapshot;
         if (!snap) return;
         for (const s of snap) {
