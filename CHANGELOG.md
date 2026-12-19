@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.13.0
 - Server hub: `retain` — newest event per name is sent to fresh and resynced clients (retained messages).
 - **`presence: true`:** `tabCount` / `onTabsChange()` — how many tabs share the connection; adapter helpers `useSseTabCount` (React, Vue) and `sseTabCount` (Angular, Svelte).
 
