@@ -1369,3 +1369,18 @@ describe('SharedEventSource — onBatch()', () => {
     expect(batches).toHaveLength(4);
   });
 });
+
+describe('SharedEventSource — onBatch() and dispose', () => {
+  it('flushes the pending batch when the instance is disposed', async () => {
+    const s = sseResponse();
+    const { sse } = tab([s]);
+    await sse.connect();
+    await until(() => expect(sse.connected).toBe(true));
+    const batches: unknown[][] = [];
+    sse.onBatch('n', (b) => batches.push(b.map((x) => x.data)), { interval: 5000 });
+    s.push('event: n\nid: 1\ndata: 1\n\n');
+    await until(() => expect(sse.latest('n')?.data).toBe(1));
+    sse[Symbol.dispose]();
+    expect(batches).toEqual([[1]]);
+  });
+});

@@ -431,9 +431,12 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
     const stop = () => {
       if (done) return;
       done = true;
+      const i = this.cleanups.indexOf(stop);
+      if (i >= 0) this.cleanups.splice(i, 1);
       off();
       flush();
     };
+    this.cleanups.push(stop); // dispose() flushes what is pending too
     return this.bindSignal(stop, options.signal);
   }
 
