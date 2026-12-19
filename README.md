@@ -30,6 +30,7 @@ The leader owns the stream. If it closes or dies, another tab takes over and **r
 - [Metrics](#metrics)
 - [Leader election: Web Locks vs BroadcastChannel](#leader-election-web-locks-vs-broadcastchannel)
 - [Topics (server-side filtering)](#topics-server-side-filtering)
+- [Validating payloads](#validating-payloads)
 - [Proactive token refresh](#proactive-token-refresh)
 - [SharedWorker transport](#sharedworker-transport)
 - [Pausing in the background](#pausing-in-the-background)
@@ -38,6 +39,7 @@ The leader owns the stream. If it closes or dies, another tab takes over and **r
   - [Reserved event names](#reserved-event-names)
 - [Development](#development)
 - [Ideas for further hardening (not implemented)](#ideas-for-further-hardening-not-implemented)
+
 
 
 
@@ -114,6 +116,7 @@ Errors are `SseError` with `code` (`http`, `auth`, `content-type`, `network`, `t
 | `minUptime` | 5000 | uptime that counts as healthy |
 | `heartbeatTimeout` | 60000 | 0 = off; **make the server send `:` keep-alives** |
 | `maxEventSize` | 1 MiB | |
+| `validate` | – | `(event, data) => boolean` guard run in every tab; `false` / throw rejects the event, see [Validating payloads](#validating-payloads) |
 | `parse` | `auto` | `auto` / `json` / `text` / `(data, event) => value` |
 | `dedupeWindow` | 256 | recent ids kept; 0 = off |
 | `resyncEvent` | `'resync'` | server event meaning "my ids restarted": resets the dedupe window and resume cursor (`false` = off) |
@@ -277,6 +280,7 @@ sse.metrics;
 | `resyncs` | `resync` events (server restarted its ids) |
 | `leaderTerms` | times **this tab** became leader — high values mean leadership churn |
 | `streamDrops` | items dropped from a full `stream()` queue (slow consumer) |
+| `rejected` | events refused by your `validate()` |
 | `fanoutLatencyMs` | leader receipt → this tab's handlers (the BroadcastChannel hop) |
 
 Every tab counts what it saw, so sum or sample from the leader tab if you need one number per browser.
@@ -310,6 +314,24 @@ sse.unsubscribe('chat.message');
 - Off unless you pass `topics` (even `[]`) or call `subscribe()`; then the parameter is always sent, and an **empty** set means "no events". The default (no option) leaves the URL untouched and streams everything.
 - **Server contract:** `topics` absent → everything; present → only those event names, live and in the replay after `Last-Event-ID`; empty → nothing; invalid names or more than 100 → `400`. The three reference servers implement it and `examples/smoke.mjs` checks it.
 - Caveat: ids are global, so a topic that is quiet for longer than the server's replay buffer can look like a gap and trigger `resync`.
+
+## Validating payloads
+
+Server data is untrusted input, and so is anything another script on your origin posts to the `BroadcastChannel`. Add a guard that runs in **every tab** before your handlers see an event:
+
+```ts
+import { z } from 'zod';
+const Order = z.object({ id: z.string(), total: z.number() });
+
+new SharedEventSource('/api/stream', {
+  validate: (event, data) => (event === 'order.created' ? Order.safeParse(data).success : true),
+});
+```
+
+- Return `false` (or throw) to reject: the event reaches no handler, `onAny` or `stream()`; `onError` fires with code `parse` and the reason; `metrics.counters.rejected` increments.
+- The resume cursor **still advances**, so a malformed event is not replayed forever after a reconnect.
+- It also works with the [SharedWorker transport](#sharedworker-transport) (the check runs in the tabs).
+- Keep it cheap and synchronous; it runs once per event per tab.
 
 ## Proactive token refresh
 

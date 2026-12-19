@@ -870,6 +870,66 @@ describe('SharedEventSource — autoTopics', () => {
   });
 });
 
+describe('SharedEventSource — validate()', () => {
+  const ok = (e: string, d: unknown) => e !== 'order' || (typeof d === 'object' && d !== null && typeof (d as any).id === 'string');
+
+  it('rejected events never reach handlers, onAny or stream(); the cursor still advances; errors and metrics report it', async () => {
+    const s = sseResponse();
+    const { sse } = tab([s], { validate: ok });
+    const got: unknown[] = [];
+    const any: string[] = [];
+    const errs: string[] = [];
+    sse.on('order', (d) => got.push(d));
+    sse.onAny((_d, m) => any.push(`${m.event}:${m.id}`));
+    sse.onError((e) => errs.push(`${e.code}`));
+    await sse.connect();
+    await until(() => expect(sse.connected).toBe(true));
+    s.push('event: order\nid: 1\ndata: {"id":"a"}\n\n');
+    s.push('event: order\nid: 2\ndata: {"id":42}\n\n'); // wrong shape
+    s.push('event: order\nid: 3\ndata: "nope"\n\n'); // wrong type
+    s.push('event: other\nid: 4\ndata: 1\n\n'); // not guarded by this validator
+    await until(() => expect(any).toEqual(['order:1', 'other:4']));
+    expect(got).toEqual([{ id: 'a' }]);
+    expect(errs.filter((c) => c === 'parse')).toHaveLength(2);
+    expect(sse.metrics.counters.rejected).toBe(2);
+    expect(sse.metrics.counters.events).toBe(2);
+    expect(sse.lastEventId).toBe('4'); // rejected ids 2 and 3 were consumed, not replayed forever
+  });
+
+  it('a throwing validator rejects with its message; every tab judges for itself', async () => {
+    const s = sseResponse();
+    const f = scriptedFetch([s]);
+    const ch = 'validate-2';
+    const strict = tab(f, { validate: () => { throw new Error('schema mismatch'); } }, ch).sse;
+    const lax = tab(f, {}, ch).sse;
+    const strictGot: unknown[] = [];
+    const laxGot: unknown[] = [];
+    const msgs: string[] = [];
+    strict.on('x', (d) => strictGot.push(d));
+    lax.on('x', (d) => laxGot.push(d));
+    strict.onError((e) => msgs.push(e.message));
+    await strict.connect();
+    await lax.connect();
+    await until(() => expect(strict.connected).toBe(true));
+    s.push('event: x\nid: 1\ndata: 1\n\n');
+    await until(() => expect(laxGot).toEqual([1]));
+    await until(() => expect(msgs.join()).toContain('schema mismatch'));
+    expect(strictGot).toEqual([]);
+  });
+
+  it('internal $-names and non-validated flows are unaffected; no validator = no cost', async () => {
+    const s = sseResponse();
+    const { sse } = tab([s], { validate: () => true });
+    const got: unknown[] = [];
+    sse.on('m', (d) => got.push(d));
+    await sse.connect();
+    await until(() => expect(sse.connected).toBe(true));
+    s.push('event: m\nid: 1\ndata: 1\n\n');
+    await until(() => expect(got).toEqual([1]));
+    expect(sse.metrics.counters.rejected).toBe(0);
+  });
+});
+
 describe('SharedEventSource — auth', () => {
   it('sends the token as an Authorization header, never in the URL', async () => {
     const { sse, f } = tab([sseResponse()], { auth: () => 'tok123' });

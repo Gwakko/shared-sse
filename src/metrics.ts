@@ -9,7 +9,8 @@ export type MetricName =
   | 'duplicates' //   events dropped by id de-duplication
   | 'resyncs' //      `resync` events (server ids restarted)
   | 'leaderTerms' //  times this tab became leader
-  | 'streamDrops'; // items dropped from a full `stream()` queue
+  | 'streamDrops' // items dropped from a full `stream()` queue
+  | 'rejected'; //    events refused by your `validate()`
 
 export interface MetricsSnapshot {
   counters: Record<MetricName, number>;
@@ -24,7 +25,7 @@ export interface MetricEvent {
   at: number;
 }
 
-const NAMES: MetricName[] = ['connects', 'disconnects', 'reconnects', 'failures', 'errors', 'events', 'duplicates', 'resyncs', 'leaderTerms', 'streamDrops'];
+const NAMES: MetricName[] = ['connects', 'disconnects', 'reconnects', 'failures', 'errors', 'events', 'duplicates', 'resyncs', 'leaderTerms', 'streamDrops', 'rejected'];
 
 export class Metrics {
   private counters = Object.fromEntries(NAMES.map((n) => [n, 0])) as Record<MetricName, number>;

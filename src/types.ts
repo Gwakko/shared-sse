@@ -146,6 +146,15 @@ export interface SharedEventSourceOptions<TEvents extends EventMap = EventMap>
    * you pass none). `onAny()` and `$`-prefixed lifecycle names never add topics.
    */
   autoTopics?: boolean;
+  /**
+   * Guard for untrusted payloads, run in EVERY tab before handlers see an event (so it also covers
+   * forged BroadcastChannel messages from other scripts). Return `false` — or throw — to reject:
+   * the event is not delivered, `onError` fires with code `parse`, `metrics.counters.rejected`
+   * increments, and the resume cursor still advances (a bad event is not replayed forever).
+   * Use it to check shape / ranges (zod, valibot, hand-written). It runs in the tabs, so it works
+   * with the `worker` transport too.
+   */
+  validate?: (event: string, data: unknown) => boolean;
   /** Query parameter used to send the topics (default `'topics'`). */
   topicsParam?: string;
   /**

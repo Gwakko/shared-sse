@@ -678,6 +678,20 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
 
   // ─── every tab ────────────────────────────────────────────────────────────
 
+  /** `validate()` verdict; a rejection is reported locally, never broadcast (every tab judges for itself). */
+  private accepts(m: WireMessage): boolean {
+    let reason = '';
+    try {
+      if (this.options.validate!(m.event, m.data) !== false) return true;
+      reason = 'validate() returned false';
+    } catch (e) {
+      reason = `validate() threw: ${(e as Error)?.message ?? e}`;
+    }
+    this._metrics.inc('rejected');
+    this.onLifecycle({ type: 'error', error: new SseError('parse', `Event "${m.event}" rejected: ${reason}`).toJSON() });
+    return false;
+  }
+
   private isResync(event: string): boolean {
     const r = this.options.resyncEvent;
     return r !== false && event === (r ?? 'resync');
@@ -707,6 +721,7 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
       this.cursorFromStorage = false;
       this.store?.saveLastEventId(m.lastEventId); // debounced; every tab sees every event
     }
+    if (this.options.validate && !this.accepts(m)) return;
     this._metrics.inc('events');
     if (typeof m.ts === 'number') this._metrics.latency(Date.now() - m.ts);
     const meta: EventMeta = { event: m.event, id: m.id, lastEventId: this._lastEventId };

@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+- **`validate(event, data)`:** payload guard run in every tab; rejected events are not delivered, report `parse` errors and count in `metrics.counters.rejected`; the cursor still advances.
+
 ## 0.5.0
 - `pauseWhenHidden` now works with the SharedWorker transport (the worker pauses when every tab is hidden).
 - **`autoTopics`:** topics follow your handlers (`on` / `once` / `stream`); no manual `subscribe()` needed.
