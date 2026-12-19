@@ -402,6 +402,38 @@ describe('SharedEventSource — auth', () => {
     expect(f.calls).toHaveLength(0);
   });
 
+  it('after logout, refocus (verifyLeader) keeps the stream closed — no fetch, no error, no churn', async () => {
+    const s1 = sseResponse();
+    const f = scriptedFetch([s1, sseResponse()]);
+    const ch = 'logout-refocus';
+    const a = tab(f, { auth: () => 'initial' }, ch).sse;
+    await a.connect();
+    const b = tab(f, { auth: () => 'initial' }, ch).sse;
+    await b.connect();
+    await until(() => expect(a.connected).toBe(true));
+    const errors: unknown[] = [];
+    a.on('error' as any, (e: unknown) => errors.push(e));
+
+    a.deauthenticate();
+    await until(() => expect(a.state).toBe('closed'));
+
+    // The tab regains focus: both the leader and a follower run their liveness check.
+    await (a as any).coordinator.verifyLeader();
+    await (b as any).coordinator.verifyLeader();
+    await new Promise((r) => setTimeout(r, 150));
+
+    expect(f.calls).toHaveLength(1);
+    expect(a.state).toBe('closed');
+    expect(b.state).toBe('closed');
+    expect(a.tabRole).toBe('leader'); // no leadership churn
+    expect(b.tabRole).toBe('follower');
+    expect(errors).toEqual([]);
+    // and logging back in still works
+    a.authenticate('again');
+    await until(() => expect(f.calls).toHaveLength(2));
+    expect(f.calls[1]!.headers.get('authorization')).toBe('Bearer again');
+  });
+
   it('authenticate()/deauthenticate() switch credentials at runtime across tabs', async () => {
     const s1 = sseResponse();
     const s2 = sseResponse();

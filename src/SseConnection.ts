@@ -107,7 +107,8 @@ export class SseConnection implements Disposable {
    * state is the connection making its own (possibly slow) progress.
    */
   get healthy(): boolean {
-    if (this._state === 'idle' || this._state === 'closed') return false;
+    // idle/closed are deliberate (not started / logged out / disposed), not a fault:
+    // reporting them unhealthy would make verifyLeader() restart a stream the app stopped.
     if (this._state === 'connected' && this.opts.heartbeatTimeout > 0) {
       return Date.now() - this.lastByteAt < this.opts.heartbeatTimeout * 2;
     }

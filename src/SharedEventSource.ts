@@ -108,7 +108,8 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
     // A leader is healthy while its connection is making progress. Crucially,
     // a leader that is merely retrying (server down) stays healthy — otherwise
     // every tab would take over in turn and hammer the dead server.
-    this.coordinator.setHealthCheck(() => this.conn?.healthy ?? false);
+    // Deauthenticated = deliberately idle, so nothing to heal (no conn exists either).
+    this.coordinator.setHealthCheck(() => (this.runtimeToken === null ? true : (this.conn?.healthy ?? false)));
     this.cleanups.push(
       this.coordinator.onLeaderUnhealthy(() => {
         this.log.warn('[SharedSSE] leader connection unhealthy — reconnecting');
@@ -575,6 +576,7 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
 
   /** Resume (leaving `paused`/`failed`/…) and re-arm the pause timer. */
   private reconnectConn(): void {
+    if (this.disposed || this.runtimeToken === null) return; // logged out: never restart without a token
     this.pausing = false;
     this.cancelPauseTimer();
     this.conn?.reconnect();
