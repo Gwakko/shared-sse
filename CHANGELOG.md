@@ -1,7 +1,7 @@
 # Changelog
 
 ## Unreleased
-- **`presence: true`:** `tabCount` / `onTabsChange()` — how many tabs share the connection.
+- **`presence: true`:** `tabCount` / `onTabsChange()` — how many tabs share the connection; adapter helpers `useSseTabCount` (React, Vue) and `sseTabCount` (Angular, Svelte).
 
 ## 0.12.0
 - **`EventSourceCompat`:** the native `EventSource` API on the shared connection — migrate by changing one word.

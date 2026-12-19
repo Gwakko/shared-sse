@@ -107,6 +107,18 @@ export function useSseStale(event: string, after: number): boolean {
   return stale;
 }
 
+/** How many tabs share the connection (needs the `presence: true` option; `1` otherwise). */
+export function useSseTabCount(): number {
+  const sse = useSharedEventSource();
+  const [count, setCount] = useState(() => sse?.tabCount ?? 1);
+  useEffect(() => {
+    if (!sse) return;
+    setCount(sse.tabCount);
+    return sse.onTabsChange(setCount);
+  }, [sse]);
+  return count;
+}
+
 export interface SseStatus {
   state: ConnectionState;
   connected: boolean;

@@ -61,6 +61,14 @@ export function sseStale(event: string, after: number, sse: SharedEventSource = 
   });
 }
 
+/** How many tabs share the connection (needs the `presence: true` option; `1` otherwise). */
+export function sseTabCount(sse: SharedEventSource = getSharedEventSource()): Readable<number> {
+  return readable(sse.tabCount, (set) => {
+    set(sse.tabCount);
+    return sse.onTabsChange(set);
+  });
+}
+
 /** Connection state and role as one store: `$status.state`, `$status.tabRole`. */
 export function sseStatus(sse: SharedEventSource = getSharedEventSource()): Readable<{ state: ConnectionState; tabRole: TabRole; paused: boolean }> {
   return readable({ state: sse.state, tabRole: sse.tabRole, paused: sse.paused }, (set) => {

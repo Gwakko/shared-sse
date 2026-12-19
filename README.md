@@ -81,12 +81,12 @@ await sse.connect();
 for await (const p of sse.stream('price', signal)) chart.add(p);
 ```
 
-React: `SharedEventSourceProvider`, `useSseEvent`, `useSseList`, `useSseStale`, `useSseStatus`, `useSseLifecycle`, `useSseAuth` from `@gwakko/shared-sse/react`.
-Vue: `app.use(createSharedEventSource(url))`, then `useSseEvent`, `useSseList`, `useSseStale`, `useSseStatus`, `useSseAuth` from `@gwakko/shared-sse/vue`.
-**Lists:** `useSseList(event, { max = 100, newestFirst = false, interval = 50 })` (React/Vue) and `sseList(...)` (Angular signal, Svelte store) give the events of one name as a capped array (feed, notifications, log), updated once per burst via `onBatch`. **Stale:** `useSseStale(event, after)` / `sseStale(event, after)` is `true` while the event has been quiet for `after` ms (via `onStale`).
+React: `SharedEventSourceProvider`, `useSseEvent`, `useSseList`, `useSseStale`, `useSseTabCount`, `useSseStatus`, `useSseLifecycle`, `useSseAuth` from `@gwakko/shared-sse/react`.
+Vue: `app.use(createSharedEventSource(url))`, then `useSseEvent`, `useSseList`, `useSseStale`, `useSseTabCount`, `useSseStatus`, `useSseAuth` from `@gwakko/shared-sse/vue`.
+**Lists:** `useSseList(event, { max = 100, newestFirst = false, interval = 50 })` (React/Vue) and `sseList(...)` (Angular signal, Svelte store) give the events of one name as a capped array (feed, notifications, log), updated once per burst via `onBatch`. **Stale:** `useSseStale(event, after)` / `sseStale(event, after)` is `true` while the event has been quiet for `after` ms (via `onStale`). **Tab count:** `useSseTabCount()` / `sseTabCount()` follow `tabCount` (needs `presence: true`).
 
-Svelte: `setSharedEventSource(url, options)`, then `sseEvent`, `sseList`, `sseStale`, `sseStatus`, `sseAuth` stores from `@gwakko/shared-sse/svelte` ([details](#svelte)).
-Angular: `provideSharedEventSource(url, options)`, then `sseEvent`, `sseList`, `sseStale`, `sseStatus`, `sseAuth`, `sse$` from `@gwakko/shared-sse/angular` ([details](#angular)).
+Svelte: `setSharedEventSource(url, options)`, then `sseEvent`, `sseList`, `sseStale`, `sseTabCount`, `sseStatus`, `sseAuth` stores from `@gwakko/shared-sse/svelte` ([details](#svelte)).
+Angular: `provideSharedEventSource(url, options)`, then `sseEvent`, `sseList`, `sseStale`, `sseTabCount`, `sseStatus`, `sseAuth`, `sse$` from `@gwakko/shared-sse/angular` ([details](#angular)).
 
 ## API
 

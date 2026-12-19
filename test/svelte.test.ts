@@ -1,7 +1,7 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { get } from 'svelte/store';
 import { SharedEventSource } from '../src/SharedEventSource';
-import { getSharedEventSource, sseAuth, sseEvent, sseList, sseStale, sseStatus } from '../src/adapters/svelte';
+import { getSharedEventSource, sseAuth, sseEvent, sseList, sseStale, sseStatus, sseTabCount } from '../src/adapters/svelte';
 import { scriptedFetch, sseResponse } from './helpers';
 
 const until = (fn: () => void) => vi.waitFor(fn, { timeout: 3000, interval: 10 });
@@ -75,6 +75,23 @@ describe('Svelte adapter', () => {
     await until(() => expect(seen).toEqual([false, true]));
     s.push('event: price\nid: 1\ndata: 1\n\n');
     await until(() => expect(seen.slice(0, 3)).toEqual([false, true, false]));
+    unsub();
+  });
+
+  it('sseTabCount() follows the tabs that share the connection', async () => {
+    const f = scriptedFetch([sseResponse()]);
+    const o = { fetch: f.fn, channelName: `sv${++n}`, election: 'broadcast' as const, electionTimeout: 20, presence: true };
+    const a = new SharedEventSource('https://api.example.com/stream', o);
+    const b = new SharedEventSource('https://api.example.com/stream', o);
+    open.push(a, b);
+    const counts: number[] = [];
+    const unsub = sseTabCount(a).subscribe((c) => counts.push(c));
+    await a.connect();
+    await b.connect();
+    await until(() => expect(get(sseTabCount(a))).toBe(2));
+    b[Symbol.dispose]();
+    await until(() => expect(get(sseTabCount(a))).toBe(1));
+    expect(counts).toEqual([1, 2, 1]);
     unsub();
   });
 

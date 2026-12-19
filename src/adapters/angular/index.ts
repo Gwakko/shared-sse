@@ -75,6 +75,15 @@ export function sseStale(event: string, after: number): Signal<boolean> {
   return stale.asReadonly();
 }
 
+/** How many tabs share the connection (needs the `presence: true` option; `1` otherwise). */
+export function sseTabCount(): Signal<number> {
+  assertInInjectionContext(sseTabCount);
+  const sse = injectSharedEventSource();
+  const count = signal(sse.tabCount);
+  inject(DestroyRef).onDestroy(sse.onTabsChange((c) => count.set(c)));
+  return count.asReadonly();
+}
+
 /** Connection state and role as signals (injection context). */
 export function sseStatus(): {
   state: Signal<ConnectionState>;

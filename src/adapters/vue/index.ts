@@ -62,6 +62,14 @@ export function useSseStale(event: string, after: number): Readonly<Ref<boolean>
   return stale;
 }
 
+/** How many tabs share the connection (needs the `presence: true` option; `1` otherwise). */
+export function useSseTabCount(): Readonly<Ref<number>> {
+  const sse = useSharedEventSource();
+  const count = shallowRef(sse.tabCount);
+  onScopeDispose(sse.onTabsChange((c) => (count.value = c)));
+  return count;
+}
+
 /** Reactive connection status. */
 export function useSseStatus() {
   const sse = useSharedEventSource();

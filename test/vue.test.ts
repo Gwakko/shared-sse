@@ -1,6 +1,6 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { createApp, effectScope, type App, type EffectScope } from 'vue';
-import { createSharedEventSource, useSharedEventSource, useSseEvent, useSseList, useSseStale, useSseStatus } from '../src/adapters/vue';
+import { createSharedEventSource, useSharedEventSource, useSseEvent, useSseList, useSseStale, useSseStatus, useSseTabCount } from '../src/adapters/vue';
 import { scriptedFetch, sseResponse } from './helpers';
 
 const until = (fn: () => void) => vi.waitFor(fn, { timeout: 3000, interval: 10 });
@@ -80,5 +80,12 @@ describe('Vue adapter', () => {
     await until(() => expect(stale.value).toBe(true));
     s.push('event: price\nid: 1\ndata: 1\n\n');
     await until(() => expect(stale.value).toBe(false));
+  });
+
+  it('useSseTabCount() is a ref of the tab count (1 without presence)', async () => {
+    const { run, sse } = setup();
+    const count = run(() => useSseTabCount());
+    await until(() => expect(sse.connected).toBe(true));
+    expect(count.value).toBe(1);
   });
 });
