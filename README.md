@@ -594,6 +594,7 @@ own channels, and a server must not be able to trigger lifecycle hooks or `onSyn
 npm install
 npm run typecheck && npm test      # unit, integration and real-HTTP-server suites
 npm run build                      # tsup (ESM + CJS) + type declarations
+npm run size                       # gzip size of each built entry vs. its budget (CI fails on a jump)
 npm run test:e2e                   # real browser: tabs, leader handover, reload resume, topics, SharedWorker
 ./scripts/smoke-all.sh             # contract test against the Node, Go and PHP reference servers
 ```
