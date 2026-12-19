@@ -73,8 +73,8 @@
     "@angular/core": ">=17.0.0",
     "react": ">=19.0.0",
     "rxjs": ">=7.0.0",
-    "vue": ">=3.4.0",
-    "svelte": ">=4.0.0"
+    "svelte": ">=4.0.0",
+    "vue": ">=3.4.0"
   },
   "peerDependenciesMeta": {
     "react": {
@@ -97,7 +97,9 @@
     "@angular/core": "^22.3.4",
     "@playwright/test": "^1.66.1",
     "@types/react": "^19.2.14",
+    "@types/react-test-renderer": "^19.3.1",
     "react": "^19.2.5",
+    "react-test-renderer": "^19.3.1",
     "rxjs": "^7.8.2",
     "svelte": "^5.61.1",
     "tsup": "^8.5.1",
