@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.14.0
 - **`on` / `onAny` accept `{ throttle }`:** first event at once, then the newest per window.
 - **`maxStreamAge`:** planned stream recycling (resumes from `Last-Event-ID`, no backoff, not a failure).
 
