@@ -7,6 +7,7 @@ export default defineConfig({
     vue: 'src/adapters/vue/index.ts',
     angular: 'src/adapters/angular/index.ts',
     svelte: 'src/adapters/svelte/index.ts',
+    server: 'src/server/index.ts',
   },
   format: ['esm', 'cjs'],
   dts: false,

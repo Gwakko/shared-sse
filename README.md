@@ -28,6 +28,7 @@ The leader owns the stream. If it closes or dies, another tab takes over and **r
   - [Go server](#go-server)
   - [PHP server](#php-server)
   - [Two-tab demo and contract test](#two-tab-demo-and-contract-test)
+- [Server helper (Node)](#server-helper-node)
 - [Server checklist](#server-checklist)
 - [Metrics](#metrics)
 - [Leader election: Web Locks vs BroadcastChannel](#leader-election-web-locks-vs-broadcastchannel)
@@ -322,6 +323,30 @@ BUFFER_SIZE=20 ORIGIN=http://localhost:8080 node examples/smoke.mjs http://127.0
 ```
 
 Writing a server in another language? Make `examples/smoke.mjs` pass against it.
+
+## Server helper (Node)
+
+`@gwakko/shared-sse/server` is the server half of the contract as a zero-dependency library (the [Node reference server](#nodejs-server) is the same logic as a standalone script). It works with `node:http` and anything exposing a Node `req` / `res` (Express, Fastify's raw response, …).
+
+```ts
+import { createServer } from 'node:http';
+import { createSseHub } from '@gwakko/shared-sse/server';
+
+const hub = createSseHub({ bufferSize: 1000, keepAliveMs: 15_000, maxClients: 1000 });
+
+createServer((req, res) => {
+  if (req.url?.startsWith('/stream')) {
+    if (!isAuthorised(req)) return void res.writeHead(401, { 'WWW-Authenticate': 'Bearer' }).end();
+    return void hub.handle(req, res);          // opens the stream, replays from Last-Event-ID
+  }
+  // ...
+}).listen(3000);
+
+hub.publish('order.created', { id: 1 });       // → id 1, to every matching stream
+process.on('SIGTERM', () => hub.close());      // clients reconnect and resume by id
+```
+
+It numbers events, keeps a ring buffer, replays after `Last-Event-ID`, sends `resync` when the gap cannot be replayed (server restart or buffer overflow), filters by `?topics=` (absent = all, empty = none, invalid = 400), sends `retry:` and keep-alive comments, sets the proxy-safe headers, caps clients (503 + `Retry-After`) and drops clients that cannot keep up. It does **not** do authentication, CORS or routing: do those before `handle()`. `publish()` throws on an event name that is not `[A-Za-z0-9._:-]{1,64}`. One process = one hub: with several instances you need a shared log (see the [PHP server](#php-server) for a SQLite-backed one).
 
 ## Server checklist
 

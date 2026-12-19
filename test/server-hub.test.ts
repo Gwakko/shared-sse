@@ -1,0 +1,123 @@
+import { describe, it, expect, afterEach, vi } from 'vitest';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { createSseHub, type SseHub } from '../src/server';
+import { SseConnection, type SseMessage } from '../src/SseConnection';
+
+let server: Server | undefined;
+const sockets = new Set<import('node:net').Socket>();
+const conns: SseConnection[] = [];
+let hub: SseHub;
+
+async function start(options: Parameters<typeof createSseHub>[0] = {}) {
+  hub = createSseHub({ keepAliveMs: 50, ...options });
+  server = createServer((req, res) => {
+    if (req.url?.startsWith('/stream')) hub.handle(req, res);
+    else res.writeHead(404).end();
+  });
+  server.on('connection', (s) => {
+    sockets.add(s);
+    s.on('close', () => sockets.delete(s));
+  });
+  await new Promise<void>((r) => server!.listen(0, '127.0.0.1', r));
+  return `http://127.0.0.1:${(server!.address() as AddressInfo).port}/stream`;
+}
+function client(url: string, opts: ConstructorParameters<typeof SseConnection>[1] = {}) {
+  const got: SseMessage[] = [];
+  const c = new SseConnection(url, { reconnectBaseDelay: 20, ...opts });
+  c.onMessage((m) => got.push(m));
+  conns.push(c);
+  c.start();
+  return { c, got };
+}
+const until = (fn: () => void) => vi.waitFor(fn, { timeout: 4000, interval: 15 });
+
+afterEach(async () => {
+  while (conns.length) conns.pop()![Symbol.dispose]();
+  hub?.close();
+  for (const s of sockets) s.destroy();
+  await new Promise<void>((r) => (server ? server.close(() => r()) : r()));
+  server = undefined;
+});
+
+describe('server hub (@gwakko/shared-sse/server)', () => {
+  it('numbers events, fans them out, and replays from Last-Event-ID', async () => {
+    const url = await start();
+    const a = client(url);
+    await until(() => expect(a.c.state).toBe('connected'));
+    expect(hub.publish('m', { n: 1 })).toBe(1);
+    hub.publish('m', { n: 2 });
+    await until(() => expect(a.got.map((m) => m.data)).toEqual(['{"n":1}', '{"n":2}']));
+    expect(a.got.map((m) => m.id)).toEqual(['1', '2']);
+
+    hub.publish('m', { n: 3 });
+    const b = client(url, { lastEventId: '1' }); // replays 2 and 3
+    await until(() => expect(b.got.map((m) => m.id)).toEqual(['2', '3']));
+  });
+
+  it('sends resync for a cursor from the future (restart) or older than the buffer (gap)', async () => {
+    const url = await start({ bufferSize: 2 });
+    for (let i = 0; i < 5; i++) hub.publish('m', i); // buffer holds 4, 5
+    const future = client(url, { lastEventId: '999' });
+    await until(() => expect(future.got.map((m) => m.event)).toContain('resync'));
+    expect(JSON.parse(future.got.find((m) => m.event === 'resync')!.data)).toEqual({ reason: 'restart' });
+    const old = client(url, { lastEventId: '1' });
+    await until(() => expect(old.got.map((m) => m.event)).toContain('resync'));
+    expect(JSON.parse(old.got.find((m) => m.event === 'resync')!.data)).toEqual({ reason: 'gap' });
+    const ok = client(url, { lastEventId: '3' }); // 4 and 5 are still there
+    await until(() => expect(ok.got.map((m) => m.id)).toEqual(['4', '5']));
+  });
+
+  it('filters by ?topics= (absent = all, empty = none) and rejects bad topics with 400', async () => {
+    const url = await start();
+    const all = client(url);
+    const some = client(`${url}?topics=a,b`);
+    const none = client(`${url}?topics=`);
+    await until(() => expect([all, some, none].every((x) => x.c.state === 'connected')).toBe(true));
+    hub.publish('a', 1);
+    hub.publish('c', 2);
+    await until(() => expect(all.got.map((m) => m.event)).toEqual(['a', 'c']));
+    expect(some.got.map((m) => m.event)).toEqual(['a']);
+    expect(none.got).toEqual([]);
+    const res = await fetch(`${url}?topics=bad%20name`);
+    expect(res.status).toBe(400);
+  });
+
+  it('caps clients with 503 + Retry-After and frees the slot when one leaves', async () => {
+    const url = await start({ maxClients: 1 });
+    const a = client(url);
+    await until(() => expect(hub.size).toBe(1));
+    const res = await fetch(url);
+    expect(res.status).toBe(503);
+    expect(res.headers.get('retry-after')).toBe('5');
+    a.c[Symbol.dispose]();
+    await until(() => expect(hub.size).toBe(0));
+  });
+
+  it('rejects invalid event names and survives data that has newlines', async () => {
+    const url = await start();
+    expect(() => hub.publish('bad name')).toThrow();
+    expect(() => hub.publish('x\nevent: evil')).toThrow();
+    const a = client(url);
+    await until(() => expect(a.c.state).toBe('connected'));
+    hub.publish('m', 'line1\nline2\n\nevent: evil');
+    await until(() => expect(a.got).toHaveLength(1));
+    expect(JSON.parse(a.got[0]!.data)).toBe('line1\nline2\n\nevent: evil');
+    expect(a.got[0]!.event).toBe('m');
+  });
+
+  it('sends keep-alive comments and close() ends the streams', async () => {
+    const url = await start();
+    const res = await fetch(url);
+    const reader = res.body!.getReader();
+    let text = '';
+    const dec = new TextDecoder();
+    for (let i = 0; i < 6 && !/keep-alive/.test(text); i++) text += dec.decode((await reader.read()).value);
+    expect(text).toMatch(/^retry: 3000/);
+    expect(text).toMatch(/: keep-alive/);
+    hub.close();
+    const end = await reader.read();
+    expect(end.done).toBe(true);
+    expect(hub.size).toBe(0);
+  });
+});

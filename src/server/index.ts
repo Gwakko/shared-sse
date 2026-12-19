@@ -1,0 +1,185 @@
+/**
+ * Server side of the contract this library expects — for Node (`node:http`, Express, Fastify's raw
+ * response, anything with a Node `req` / `res`). Zero dependencies.
+ *
+ * What it does: numbered events in a ring buffer, `Last-Event-ID` replay, a `resync` event when the
+ * gap cannot be replayed (server restarted / buffer overflowed), `?topics=` filtering, keep-alive
+ * comments, the `retry:` hint, proxy-safe headers, a connection cap with `Retry-After`, and eviction
+ * of clients that cannot keep up. What it does NOT do: authentication, CORS, routing — do those
+ * before calling `handle()`.
+ *
+ * @example
+ * const hub = createSseHub();
+ * http.createServer((req, res) => {
+ *   if (req.url?.startsWith('/stream')) return isAuthorised(req) ? hub.handle(req, res) : deny(res);
+ * });
+ * hub.publish('order.created', { id: 1 });
+ */
+
+/** The parts of a Node `IncomingMessage` the hub uses. */
+export interface HubRequest {
+  headers: Record<string, string | string[] | undefined>;
+  url?: string;
+  socket?: { setNoDelay?(v: boolean): unknown; setKeepAlive?(v: boolean, ms?: number): unknown };
+  on(event: 'close', fn: () => void): unknown;
+}
+
+/** The parts of a Node `ServerResponse` the hub uses. */
+export interface HubResponse {
+  writeHead(status: number, headers?: Record<string, string>): unknown;
+  write(chunk: string): unknown;
+  end(chunk?: string): unknown;
+  destroy(): unknown;
+  readonly writableNeedDrain?: boolean;
+  readonly destroyed?: boolean;
+}
+
+export interface SseHubOptions {
+  /** Events kept for `Last-Event-ID` replay. Default 1000. */
+  bufferSize?: number;
+  /** Keep-alive comment interval, ms. Default 15000 (keep it below any proxy idle timeout). */
+  keepAliveMs?: number;
+  /** `retry:` hint sent to clients, ms. Default 3000. */
+  retryMs?: number;
+  /** Concurrent streams; the next one gets 503 + `Retry-After: 5`. Default 1000. */
+  maxClients?: number;
+  /** Max names in `?topics=`. Default 100. */
+  maxTopics?: number;
+}
+
+export interface HandleOptions {
+  /** Use these topics instead of `?topics=` from the URL (`null` = everything). */
+  topics?: Iterable<string> | null;
+}
+
+const EVENT_NAME = /^[A-Za-z0-9._:-]{1,64}$/; // never let clients (or data) inject raw text into `event:`
+const LAST_ID = /^\d{1,15}$/;
+
+interface Client {
+  res: HubResponse;
+  topics: Set<string> | null;
+  keepAlive: ReturnType<typeof setInterval> | null;
+}
+
+export interface SseHub {
+  /** Number the event, buffer it, send it to every matching stream. Returns the id. Throws on an invalid event name. */
+  publish(event: string, data?: unknown): number;
+  /**
+   * Answer a `GET` stream request. Replies 400 (bad topics) / 503 (busy) itself; returns `true` when
+   * the stream was opened. Authenticate BEFORE calling this.
+   */
+  handle(req: HubRequest, res: HubResponse, options?: HandleOptions): boolean;
+  /** Open streams. */
+  readonly size: number;
+  /** The id the next event will get. */
+  readonly nextId: number;
+  /** End every stream (clients reconnect and resume by id). Call on shutdown. */
+  close(): void;
+}
+
+export function createSseHub(options: SseHubOptions = {}): SseHub {
+  const bufferSize = Math.max(1, options.bufferSize ?? 1000);
+  const keepAliveMs = options.keepAliveMs ?? 15_000;
+  const retryMs = options.retryMs ?? 3000;
+  const maxClients = options.maxClients ?? 1000;
+  const maxTopics = options.maxTopics ?? 100;
+
+  let nextId = 1;
+  const log: { id: number; event: string; block: string }[] = [];
+  const clients = new Set<Client>();
+
+  const drop = (c: Client): void => {
+    if (c.keepAlive) clearInterval(c.keepAlive);
+    c.keepAlive = null;
+    clients.delete(c);
+    c.res.destroy();
+  };
+  const send = (c: Client, chunk: string): void => {
+    // Backpressure: a client that cannot keep up is dropped (it reconnects and resumes by id)
+    // instead of buffering without bound in this process.
+    if (c.res.destroyed || c.res.writableNeedDrain) return drop(c);
+    c.res.write(chunk);
+  };
+  const reject = (res: HubResponse, status: number, body: unknown, headers: Record<string, string> = {}): false => {
+    res.writeHead(status, { 'Content-Type': 'application/json', ...headers });
+    res.end(JSON.stringify(body));
+    return false;
+  };
+
+  function parseTopics(url: string | undefined): Set<string> | null | undefined {
+    const q = url?.indexOf('?') ?? -1;
+    if (!url || q < 0) return null;
+    const params = new URLSearchParams(url.slice(q + 1));
+    if (!params.has('topics')) return null; // absent = everything
+    const raw = params.get('topics')!;
+    const names = raw === '' ? [] : raw.split(','); // present but empty = nothing
+    if (names.length > maxTopics || !names.every((n) => EVENT_NAME.test(n))) return undefined;
+    return new Set(names);
+  }
+
+  return {
+    publish(event, data = null) {
+      if (!EVENT_NAME.test(event)) throw new Error(`Invalid event name: ${event}`);
+      const id = nextId++;
+      // JSON.stringify never emits a raw newline, so `data:` cannot be split or injected into.
+      const block = `id: ${id}\nevent: ${event}\ndata: ${JSON.stringify(data) ?? 'null'}\n\n`;
+      log.push({ id, event, block });
+      if (log.length > bufferSize) log.shift();
+      for (const c of [...clients]) if (!c.topics || c.topics.has(event)) send(c, block);
+      return id;
+    },
+
+    handle(req, res, opts = {}) {
+      const topics = opts.topics === undefined ? parseTopics(req.url) : opts.topics === null ? null : new Set(opts.topics);
+      if (topics === undefined) return reject(res, 400, { error: 'invalid topics' });
+      if (clients.size >= maxClients) return reject(res, 503, { error: 'busy' }, { 'Retry-After': '5' });
+
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream',
+        'Cache-Control': 'no-cache, no-transform', // no-transform: stop proxies re-encoding / buffering
+        'X-Accel-Buffering': 'no', // nginx: do not buffer
+        // No "Connection: keep-alive": implicit on HTTP/1.1, forbidden on HTTP/2.
+      });
+      req.socket?.setNoDelay?.(true);
+      req.socket?.setKeepAlive?.(true, 30_000);
+      const client: Client = { res, topics, keepAlive: null };
+      res.write(`retry: ${retryMs}\n\n`);
+
+      // Replay. Single-threaded: snapshot + subscribe below is atomic, nothing slips between them.
+      const raw = req.headers['last-event-id'];
+      const last = typeof raw === 'string' && LAST_ID.test(raw) ? Number(raw) : null; // garbage = fresh client
+      if (last !== null) {
+        const oldest = log.length ? log[0]!.id : nextId;
+        if (last >= nextId || last < oldest - 1) {
+          // Restarted (ids reset) or older than the buffer: no faithful replay is possible.
+          res.write(`event: resync\ndata: {"reason":"${last >= nextId ? 'restart' : 'gap'}"}\n\n`);
+        } else {
+          for (const e of log) if (e.id > last && (!topics || topics.has(e.event))) res.write(e.block);
+        }
+      }
+
+      client.keepAlive = setInterval(() => send(client, ': keep-alive\n\n'), keepAliveMs);
+      clients.add(client);
+      req.on('close', () => {
+        if (client.keepAlive) clearInterval(client.keepAlive);
+        clients.delete(client);
+      });
+      return true;
+    },
+
+    get size() {
+      return clients.size;
+    },
+    get nextId() {
+      return nextId;
+    },
+    close() {
+      for (const c of [...clients]) {
+        if (c.keepAlive) clearInterval(c.keepAlive);
+        c.keepAlive = null;
+        clients.delete(c);
+        c.res.end();
+      }
+    },
+  };
+}

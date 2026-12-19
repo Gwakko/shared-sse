@@ -28,6 +28,11 @@
       "import": "./dist/angular.js",
       "require": "./dist/angular.cjs"
     },
+    "./server": {
+      "types": "./dist/server/index.d.ts",
+      "import": "./dist/server.js",
+      "require": "./dist/server.cjs"
+    },
     "./svelte": {
       "types": "./dist/adapters/svelte/index.d.ts",
       "import": "./dist/svelte.js",
