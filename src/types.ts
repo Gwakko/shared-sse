@@ -144,6 +144,12 @@ export interface SharedEventSourceOptions<TEvents extends EventMap = EventMap>
    */
   worker?: SharedWorkerLike | string | URL;
   /**
+   * With `worker` given as a URL: restart the SharedWorker when it has been silent this long
+   * (it pings every 15 s). Safari ends a worker together with the tab that created it; this brings
+   * the stream back for the remaining tabs. Default 35000.
+   */
+  workerSilenceMs?: number;
+  /**
    * Server-side filtering: the event names (topics) this tab wants. The leader asks the
    * server for the UNION over all tabs (`?topics=a,b`), so a stream carries only what some tab
    * handles. Omit to receive everything. See `subscribe()` / `unsubscribe()`.

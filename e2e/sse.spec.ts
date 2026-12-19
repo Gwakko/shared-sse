@@ -106,9 +106,20 @@ test.describe('SharedWorker transport (real SharedWorker)', () => {
     await ctx.close();
   });
 
+  test('a worker that dies with its creating tab (Safari) is re-created by the remaining tabs', async ({ browser }) => {
+    const ctx = await browser.newContext();
+    const [a, b] = [await openTab(ctx, { worker: '1', silence: '2000' }), await openTab(ctx, { worker: '1', silence: '2000' })];
+    for (const t of [a, b]) await connected(t);
+    const first = await publish('w');
+    await expect.poll(() => events(b, ['w'])).toEqual([`w:${first}`]);
+    await a.close();
+    const second = await publish('w'); // missed while the worker is down: replayed from Last-Event-ID
+    await expect.poll(() => events(b, ['w']), { timeout: 15_000 }).toEqual([`w:${first}`, `w:${second}`]);
+    await ctx.close();
+  });
+
   test('closing tabs — including the first — never interrupts the stream (no handover gap)', async ({ browser, browserName }) => {
-    // WebKit ends a SharedWorker together with the page that created it; the other tabs only
-    // recover once a tab creates the worker again. Known Safari behaviour, see README.
+    // WebKit ends a SharedWorker with the page that created it: the stream is covered by the next test.
     test.skip(browserName === 'webkit', 'Safari terminates the SharedWorker with its creating tab');
     const ctx = await browser.newContext();
     const [a, b, c] = [await openTab(ctx, { worker: '1' }), await openTab(ctx, { worker: '1' }), await openTab(ctx, { worker: '1' })];

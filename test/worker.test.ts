@@ -346,3 +346,32 @@ describe('SharedWorker transport', () => {
     });
   });
 });
+
+describe('SharedWorker transport — dead worker (Safari)', () => {
+  it('re-creates a worker that went silent and rejoins, then the stream flows', async () => {
+    const s = sseResponse();
+    const f = scriptedFetch([s]);
+    const host = createWorkerHost({ fetch: f.fn });
+    hosts.push(host);
+    const mk = fakeWorkerFactory(host);
+    let spawned = 0;
+    vi.stubGlobal('SharedWorker', function () {
+      spawned++;
+      // the first worker is "terminated by the browser": nobody ever answers on its port
+      return spawned === 1 ? { port: new MessageChannel().port1, onerror: null } : mk();
+    });
+    try {
+      const sse = new SharedEventSource(URL_, { channelName: `w${++n}`, worker: '/worker.js', workerSilenceMs: 300, reconnectBaseDelay: 20 });
+      open.push(sse);
+      const got: unknown[] = [];
+      sse.on('tick', (d) => got.push(d));
+      void sse.connect();
+      await vi.waitFor(() => expect(spawned).toBe(2), { timeout: 4000, interval: 20 });
+      await until(() => expect(sse.connected).toBe(true));
+      s.push('event: tick\nid: 1\ndata: 1\n\n');
+      await until(() => expect(got).toEqual([1]));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});

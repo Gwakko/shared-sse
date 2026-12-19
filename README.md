@@ -187,6 +187,7 @@ export class OrdersComponent {
 | `dedupeWindow` | 256 | recent ids kept; 0 = off |
 | `resyncEvent` | `'resync'` | server event meaning "my ids restarted": resets the dedupe window and resume cursor (`false` = off) |
 | `worker` | – | run the connection in a SharedWorker, see [SharedWorker transport](#sharedworker-transport) |
+| `workerSilenceMs` | `35000` | with `worker` as a URL: re-create a worker that sent nothing for this long (Safari ends it with its creating tab) |
 | `lastEventId` | – | seed the resume cursor (e.g. one you stored yourself) |
 | `election` | `auto` | `auto` = Web Locks if available, else BroadcastChannel · `locks` · `broadcast` |
 | `pauseWhenHidden` | off | ms all tabs must stay hidden before the stream is closed (try 30 000 – 300 000) |
@@ -480,7 +481,7 @@ new SharedEventSource('/api/stream', { pauseWhenHidden: 60_000 });
 
 - Events without `id:` cannot be resumed or de-duplicated across a leader handover (small gap possible). Send ids.
 - Runtime tokens (`authenticate()`) are kept **in memory** and shared with other tabs over a same-origin BroadcastChannel so any tab can become leader. Anything able to run script on your origin can already read them from storage; don't use this for cross-origin isolation.
-- **Safari + `worker`:** WebKit ends a SharedWorker together with the tab that created it; the stream of the remaining tabs then stays down until a tab creates the worker again (open or reload one). Chromium and Firefox keep it alive. Prefer the default tab election if Safari matters.
+- **Safari + `worker`:** WebKit ends a SharedWorker together with the tab that created it. When the worker is given as a URL, the remaining tabs notice it went silent (`workerSilenceMs`, default 35 s; the worker pings every 15 s), create it again and resume from `Last-Event-ID`, so nothing is lost; the stream is down for up to that long. A `SharedWorker` object you create yourself cannot be re-created by the library.
 - Without `BroadcastChannel` (very old browsers) each tab degrades to its own connection instead of crashing.
 
 ### Server restarts that reuse ids
@@ -515,4 +516,4 @@ See [`CHANGELOG.md`](CHANGELOG.md) for release notes.
 
 ## Ideas for further hardening (not implemented)
 
-bfcache and `pauseWhenHidden` e2e scenarios; making the SharedWorker transport survive Safari ending the worker together with its creating tab.
+bfcache and `pauseWhenHidden` e2e scenarios.

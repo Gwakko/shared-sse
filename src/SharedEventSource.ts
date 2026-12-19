@@ -42,6 +42,7 @@ function validTopic(t: string): string {
 
 /** How long connect() waits for the worker to take over the stream. */
 const WORKER_READY_TIMEOUT_MS = 3000;
+const WORKER_SILENCE_MS = 35_000; // the worker pings every 15 s; ~2 missed pings = it is gone
 
 const HISTORY_MAX_EVENT_NAMES = 100;
 
@@ -118,6 +119,10 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
 
   /** Tab side of the SharedWorker transport (null = ordinary leader election). */
   private workerPort: PortLike | null = null;
+  /** Re-creates the SharedWorker (only when this library created it from a URL). */
+  private respawnWorker: (() => PortLike | null) | null = null;
+  private lastWorkerMsg = Date.now();
+  private workerWatch: ReturnType<typeof setInterval> | null = null;
   private readonly channelName: string;
   private workerReady: (() => void) | null = null;
   private conn: SseConnection | null = null;
@@ -953,21 +958,57 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
       (o.tokenRefresh?.expiresAt && 'tokenRefresh.expiresAt') ||
       (o.body !== undefined && o.body !== null && typeof o.body !== 'string' && 'a non-string `body`');
     if (bad) throw new SseError('protocol', `${bad} is not supported together with the \`worker\` option`);
-    let sw: SharedWorkerLike;
+    const attach = (sw: SharedWorkerLike): PortLike => {
+      sw.onerror = (ev) => {
+        this.log.error('[SharedSSE] worker error', ev);
+        this.onLifecycle({ type: 'error', error: new SseError('protocol', 'The SharedWorker failed to load or crashed').toJSON() });
+      };
+      sw.port.onmessage = (e) => {
+        this.lastWorkerMsg = Date.now();
+        void this.onWorkerMessage(e.data as FromWorker);
+      };
+      sw.port.start?.();
+      return sw.port;
+    };
+    const spawn = (): SharedWorkerLike => new SharedWorker(String(w), { name: `${CHANNEL_PREFIX}:${channel}` }) as unknown as SharedWorkerLike;
     try {
-      if (typeof w === 'object' && !(w instanceof URL)) sw = w;
-      else sw = new SharedWorker(String(w), { name: `${CHANNEL_PREFIX}:${channel}` }) as unknown as SharedWorkerLike;
+      if (typeof w === 'object' && !(w instanceof URL)) return attach(w);
+      const port = attach(spawn());
+      // Safari ends a SharedWorker with the tab that created it; a fresh constructor call revives it.
+      this.respawnWorker = () => {
+        try {
+          return attach(spawn());
+        } catch {
+          return null;
+        }
+      };
+      return port;
     } catch (e) {
       this.log.warn('[SharedSSE] worker unavailable, using tab election:', (e as Error).message);
       return null;
     }
-    sw.onerror = (ev) => {
-      this.log.error('[SharedSSE] worker error', ev);
-      this.onLifecycle({ type: 'error', error: new SseError('protocol', 'The SharedWorker failed to load or crashed').toJSON() });
-    };
-    sw.port.onmessage = (e) => void this.onWorkerMessage(e.data as FromWorker);
-    sw.port.start?.();
-    return sw.port;
+  }
+
+  /** Worker pings every 15 s; if nothing arrives for a long while it is dead — create it again and rejoin. */
+  private startWorkerWatch(): void {
+    if (this.workerWatch || !this.respawnWorker) return;
+    const silence = this.options.workerSilenceMs ?? WORKER_SILENCE_MS;
+    this.workerWatch = setInterval(() => {
+      if (this.disposed || Date.now() - this.lastWorkerMsg < silence) return;
+      const old = this.workerPort;
+      const port = this.respawnWorker?.();
+      if (!port) return;
+      this.log.warn('[SharedSSE] the SharedWorker went silent; restarted it');
+      if (old) old.onmessage = null;
+      old?.close?.();
+      this.workerPort = port;
+      this.lastWorkerMsg = Date.now();
+      void this.initWorker();
+    }, Math.max(100, Math.floor(silence / 4)));
+    this.cleanups.push(() => {
+      clearInterval(this.workerWatch!);
+      this.workerWatch = null;
+    });
   }
 
   /** Worker mode: tell the worker whether this tab is hidden (it pauses when ALL tabs are). */
@@ -985,6 +1026,7 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
 
   /** Hand the worker everything it needs, and wait (bounded) until it owns the stream. */
   private async initWorker(): Promise<void> {
+    this.startWorkerWatch();
     const o = this.options;
     const opts: WorkerOptions = {
       method: o.method,
