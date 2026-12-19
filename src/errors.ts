@@ -16,7 +16,9 @@ export type SseErrorCode =
   /** URL rejected by the safety checks. */
   | 'insecure-url'
   /** A handler / parser failed on an event payload. */
-  | 'parse';
+  | 'parse'
+  /** The instance was disposed while an operation (e.g. `waitFor`) was pending. */
+  | 'closed';
 
 export class SseError extends Error {
   constructor(

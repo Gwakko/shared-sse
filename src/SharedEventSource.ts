@@ -105,6 +105,7 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
   private readonly seen: RecentIds;
   private readonly _metrics: Metrics;
   private readonly streamWakers = new Set<() => void>();
+  private readonly waiters = new Set<(e: SseError) => void>();
   private readonly cleanups: Unsubscribe[] = [];
   private readonly dom = new AbortController();
 
@@ -328,6 +329,52 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
 
   off(event: string, handler?: EventHandler): void {
     this.subs.off(event, handler);
+  }
+
+  /**
+   * Resolve with the next matching event: `await sse.waitFor('order.confirmed', { filter: (o) => o.id === id, timeout: 5000 })`.
+   * Rejects with `SseError('timeout')`, the signal's abort reason, or `SseError('closed')` on dispose.
+   * With `autoTopics` the topic is subscribed only while waiting.
+   */
+  waitFor<K extends keyof TEvents & string>(
+    event: K,
+    options?: { timeout?: number; signal?: AbortSignal; filter?: (data: TEvents[K], meta: EventMeta) => boolean },
+  ): Promise<{ data: TEvents[K]; meta: EventMeta }>;
+  waitFor(
+    event: string,
+    options?: { timeout?: number; signal?: AbortSignal; filter?: (data: any, meta: EventMeta) => boolean }, // eslint-disable-line @typescript-eslint/no-explicit-any
+  ): Promise<{ data: unknown; meta: EventMeta }>;
+  waitFor(
+    event: string,
+    options: { timeout?: number; signal?: AbortSignal; filter?: (data: any, meta: EventMeta) => boolean } = {}, // eslint-disable-line @typescript-eslint/no-explicit-any
+  ): Promise<{ data: unknown; meta: EventMeta }> {
+    return new Promise((resolve, reject) => {
+      const { timeout, signal, filter } = options;
+      if (this.disposed) return reject(new SseError('closed', 'SharedEventSource is disposed'));
+      if (signal?.aborted) return reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let off: Unsubscribe = () => {};
+      const finish = (settle: () => void) => {
+        clearTimeout(timer);
+        off();
+        this.waiters.delete(fail);
+        signal?.removeEventListener('abort', onAbort);
+        settle();
+      };
+      const fail = (e: SseError) => finish(() => reject(e));
+      const onAbort = () => finish(() => reject(signal!.reason ?? new DOMException('Aborted', 'AbortError')));
+      off = this.subs.on(event, (data, meta) => {
+        try {
+          if (filter && !filter(data, meta)) return;
+        } catch (e) {
+          return finish(() => reject(e));
+        }
+        finish(() => resolve({ data, meta }));
+      });
+      this.waiters.add(fail);
+      signal?.addEventListener('abort', onAbort, { once: true });
+      if (timeout !== undefined) timer = setTimeout(() => fail(new SseError('timeout', `No "${event}" event within ${timeout} ms`)), timeout);
+    });
   }
 
   /** Every event, whatever its name. */
@@ -1071,6 +1118,7 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
     this.bus[Symbol.dispose]();
     this.subs.clear();
     for (const wake of [...this.streamWakers]) wake(); // disposed → their loops exit
+    for (const fail of [...this.waiters]) fail(new SseError('closed', 'SharedEventSource was disposed while waiting'));
   }
 }
 

@@ -89,6 +89,7 @@ const sse = new SharedEventSource<Events>(url, options);
 |---|---|
 | `await connect()` | join the tab group and take part in the election. Idempotent |
 | `on(event, fn)` / `once` / `off` / `onAny(fn)` | typed event subscriptions; `fn(data, meta)` with `meta = { event, id, lastEventId }`. `on`/`once`/`onAny` return an unsubscribe function |
+| `waitFor(event, { filter?, timeout?, signal? })` | promise of the next matching event: `await sse.waitFor('order.confirmed', { filter: (o) => o.id === id, timeout: 5000 })`. Rejects with `SseError` `timeout` / `closed` (disposed) or the abort reason; with `autoTopics` the topic is subscribed only while waiting |
 | `stream(event, signal?)` | async iterator over an event; bounded queue, ends on `signal` abort or `dispose` |
 | `onConnect` · `onDisconnect` · `onReconnecting` · `onReconnectFailed(err?)` · `onError(err)` · `onStateChange(state)` | lifecycle hooks, fired in **every** tab |
 | `onLeaderChange(isLeader)` · `onActive` · `onInactive` · `onAuthChange(authenticated)` | role / activity / auth hooks |
@@ -102,7 +103,7 @@ const sse = new SharedEventSource<Events>(url, options);
 
 **States** (`state`, `onStateChange`): `idle` → `connecting` → `connected`; `reconnecting` (backing off), `offline` (browser offline, retries paused), `paused` (every tab hidden, see [Pausing](#pausing-in-the-background)), `failed` (gave up — call `reconnect()`), `closed` (disconnected or logged out).
 
-Errors are `SseError` with `code` (`http`, `auth`, `content-type`, `network`, `timeout`, `protocol`, `parse`, `retries-exhausted`, …) and, for HTTP failures, `status`.
+Errors are `SseError` with `code` (`http`, `auth`, `content-type`, `network`, `timeout`, `protocol`, `parse`, `retries-exhausted`, `closed`, …) and, for HTTP failures, `status`.
 
 ## Angular
 

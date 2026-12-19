@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+- **`waitFor(event, { filter, timeout, signal })`:** promise of the next matching event; new error code `closed`.
+
 ## 0.7.0
 - **Angular adapter** (`@gwakko/shared-sse/angular`): `provideSharedEventSource`, `injectSharedEventSource`, `sseEvent` / `sseStatus` / `sseAuth` signals and `sse$` Observable.
 

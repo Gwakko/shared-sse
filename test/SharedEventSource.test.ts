@@ -930,6 +930,63 @@ describe('SharedEventSource — validate()', () => {
   });
 });
 
+describe('SharedEventSource — waitFor()', () => {
+  it('resolves with the next matching event (filter) and stops listening', async () => {
+    const s = sseResponse();
+    const { sse } = tab([s]);
+    await sse.connect();
+    await until(() => expect(sse.connected).toBe(true));
+    const p = sse.waitFor('order', { filter: (d: any) => d.id === 'b', timeout: 2000 });
+    s.push('event: order\nid: 1\ndata: {"id":"a"}\n\nevent: order\nid: 2\ndata: {"id":"b"}\n\nevent: order\nid: 3\ndata: {"id":"c"}\n\n');
+    const r = await p;
+    expect(r.data).toEqual({ id: 'b' });
+    expect(r.meta.id).toBe('2');
+    sse.on('order', () => {});
+    expect((sse as any).subs.handlers?.get('order')?.size).toBe(1); // the waiter removed itself
+  });
+
+  it('rejects with timeout, abort and closed; a throwing filter rejects with its error', async () => {
+    const { sse } = tab([sseResponse()]);
+    await sse.connect();
+    await expect(sse.waitFor('never', { timeout: 40 })).rejects.toMatchObject({ code: 'timeout' });
+
+    const ac = new AbortController();
+    const aborted = sse.waitFor('never', { signal: ac.signal });
+    ac.abort();
+    await expect(aborted).rejects.toMatchObject({ name: 'AbortError' });
+    await expect(sse.waitFor('never', { signal: ac.signal })).rejects.toMatchObject({ name: 'AbortError' }); // already aborted
+
+    const s = sseResponse();
+    const t2 = tab([s]).sse;
+    await t2.connect();
+    await until(() => expect(t2.connected).toBe(true));
+    const bad = t2.waitFor('x', { filter: () => { throw new Error('boom'); } });
+    s.push('event: x\ndata: 1\n\n');
+    await expect(bad).rejects.toThrow('boom');
+
+    const pending = sse.waitFor('never');
+    sse.disconnect();
+    await expect(pending).rejects.toMatchObject({ code: 'closed' });
+    await expect(sse.waitFor('never')).rejects.toMatchObject({ code: 'closed' });
+  });
+
+  it('with autoTopics the topic is subscribed only while waiting', async () => {
+    const [s1, s2] = [sseResponse(), sseResponse()];
+    const f = scriptedFetch([s1, s2]);
+    const { sse } = tab(f, { autoTopics: true });
+    await sse.connect();
+    await until(() => expect(sse.connected).toBe(true));
+    expect(sse.topics).toEqual([]);
+    const p = sse.waitFor('done', { timeout: 2000 });
+    expect(sse.topics).toEqual(['done']);
+    await until(() => expect(f.calls).toHaveLength(2)); // growth reopened the stream
+    await until(() => expect(sse.connected).toBe(true));
+    s2.push('event: done\nid: 1\ndata: 1\n\n');
+    await p;
+    expect(sse.topics).toEqual([]);
+  });
+});
+
 describe('SharedEventSource — auth', () => {
   it('sends the token as an Authorization header, never in the URL', async () => {
     const { sse, f } = tab([sseResponse()], { auth: () => 'tok123' });
