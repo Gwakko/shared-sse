@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.16.0
 - **Go server library** (`server-go/`, package `ssehub`): the server half of the contract for Go — replay, `resync`, topics, tags (`PublishTo` / `Disconnect`), caps, slow-client eviction, `Stats`, `Retain`, `Snapshot`, `OnConnect` / `OnDisconnect`. The Go reference server now uses it.
 
 ## 0.15.0
