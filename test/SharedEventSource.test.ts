@@ -291,6 +291,29 @@ describe('SharedEventSource — lifecycle & state', () => {
     expect(a.state).toBe('failed');
   });
 
+  it('a joiner into a failed group triggers ONE retry, however many followers already exist', async () => {
+    const s1 = sseResponse();
+    const f = scriptedFetch([s1, new Error('down')]); // then the server stays down
+    const ch = 'late-failed-many';
+    const o = { reconnectMaxRetries: 0 };
+    const a = tab(f, o, ch).sse;
+    await a.connect();
+    const followers = [tab(f, o, ch).sse, tab(f, o, ch).sse, tab(f, o, ch).sse];
+    for (const x of followers) await x.connect();
+    await until(() => expect(a.connected).toBe(true));
+    s1.close();
+    await until(() => expect(a.state).toBe('failed'));
+    for (const x of followers) await until(() => expect(x.state).toBe('failed'));
+    const before = f.calls.length;
+
+    const joiner = tab(f, o, ch).sse;
+    await joiner.connect();
+    await new Promise((r) => setTimeout(r, 400));
+    // Old behaviour: the HELLO reply was broadcast, so all 4 tabs asked for a reconnect.
+    expect(f.calls.length).toBe(before + 1);
+    expect(joiner.state).toBe('failed');
+  });
+
   it('a tab opened later learns the current state (late joiner)', async () => {
     const s = sseResponse();
     const f = scriptedFetch([s]);

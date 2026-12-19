@@ -37,6 +37,8 @@ interface WireState {
   lastEventId?: string;
   /** `undefined` = tab never used runtime auth; `null` = explicitly deauthenticated. */
   token?: string | null;
+  /** tabId of the joiner this reply answers; other tabs ignore it. */
+  to?: string;
 }
 
 /**
@@ -137,13 +139,20 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
         this.subs.emit(`sync:${m.key}`, m.value);
       }),
       this.bus.subscribe<{ token: string | null }>(BUS.AUTH, (m) => this.applyToken(m?.token ?? null, false)),
-      this.bus.subscribe<void>(BUS.HELLO, () => {
+      this.bus.subscribe<{ from?: string }>(BUS.HELLO, (h) => {
         if (!this.coordinator.isLeader) return;
-        const reply: WireState = { state: this.conn?.state ?? 'idle', lastEventId: this._lastEventId, token: this.runtimeToken };
+        // Addressed to the joiner: a broadcast reply would make EVERY follower react to it.
+        const reply: WireState = {
+          state: this.conn?.state ?? 'idle',
+          lastEventId: this._lastEventId,
+          token: this.runtimeToken,
+          to: h?.from,
+        };
         this.bus.publish(BUS.STATE, reply);
       }),
       this.bus.subscribe<WireState>(BUS.STATE, (s) => {
         if (this.coordinator.isLeader || !s) return;
+        if (s.to !== undefined && s.to !== this.tabId) return; // someone else's HELLO reply
         if (s.lastEventId && (!this._lastEventId || this.cursorFromStorage)) {
           this._lastEventId = s.lastEventId;
           this.cursorFromStorage = false;
@@ -204,7 +213,7 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
     if (this.disposed) return;
     await this.restore(); // BEFORE the election, so a new leader's first request already resumes
     if (this.disposed) return;
-    this.bus.publish(BUS.HELLO, undefined);
+    this.bus.publish(BUS.HELLO, { from: this.tabId });
     this.announceVisibility();
     await this.coordinator.elect();
   }
