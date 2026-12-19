@@ -996,6 +996,14 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
       this.workerReady?.();
       return;
     }
+    if (m.t === 'ping') {
+      this.postToWorker({ t: 'pong', tabId: this.tabId });
+      return;
+    }
+    if (m.t === 'reinit') {
+      if (!this.disposed) void this.initWorker(); // the worker dropped us (we were frozen): join again
+      return;
+    }
     if (m.t !== 'call') return;
     try {
       const ctx = { refresh: !!m.ctx?.refresh };

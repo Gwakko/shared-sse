@@ -35,7 +35,7 @@ function fakeWorkerFactory(host: ReturnType<typeof createWorkerHost>) {
   };
 }
 
-function setup(steps: FetchStep[], hostOpts: { callTimeoutMs?: number } = {}) {
+function setup(steps: FetchStep[], hostOpts: { callTimeoutMs?: number; pingIntervalMs?: number; deadAfterMs?: number } = {}) {
   const f = scriptedFetch(steps);
   const host = createWorkerHost({ fetch: f.fn, ...hostOpts });
   hosts.push(host);
@@ -267,5 +267,82 @@ describe('SharedWorker transport', () => {
     late.onAny((d, m) => got.push(`${d}${m.replayed ? 'R' : 'L'}`));
     await late.connect();
     await until(() => expect(got).toEqual(['2R', '3R']));
+  });
+
+  describe('dead tabs', () => {
+    const live = { pingIntervalMs: 20, deadAfterMs: 120 };
+
+    /** A tab port we can "freeze": while frozen, incoming messages are held back (like a frozen page). */
+    function freezable(host: ReturnType<typeof createWorkerHost>) {
+      const ch = new MessageChannel();
+      host.connect(ch.port2 as any);
+      const held: { data: unknown }[] = [];
+      let frozen = false;
+      let handler: ((e: { data: unknown }) => void) | null = null;
+      ch.port1.onmessage = (e) => (frozen ? held.push(e) : handler?.(e));
+      const port = {
+        postMessage: (m: unknown) => ch.port1.postMessage(m),
+        start() {},
+        close: () => ch.port1.close(),
+        get onmessage() {
+          return handler;
+        },
+        set onmessage(fn: ((e: { data: unknown }) => void) | null) {
+          handler = fn;
+        },
+      };
+      return {
+        worker: { port: port as any, onerror: null },
+        freeze: () => (frozen = true),
+        thaw: () => {
+          frozen = false;
+          while (held.length) handler?.(held.shift()!);
+        },
+      };
+    }
+
+    it('a tab that goes silent is dropped; a stream with no live tab left is closed', async () => {
+      const s1 = sseResponse();
+      const { host, mkWorker } = setup([s1], live);
+      const dead = mkWorker();
+      dead.port.postMessage({ t: 'init', tabId: 'ghost', key: 'dead-1', url: URL_, opts: {}, topics: false, hasAuth: false, hasHeaders: false });
+      await until(() => expect(host.stats()).toEqual({ groups: 1, tabs: 1 }));
+      await until(() => expect(host.stats()).toEqual({ groups: 0, tabs: 0 }));
+      await until(() => expect(s1.cancelled).toBe(true));
+    });
+
+    it('live tabs answer pings and are never dropped, even across many rounds', async () => {
+      const s = sseResponse();
+      const { host, tab } = setup([s], live);
+      const a = tab();
+      await a.connect();
+      await until(() => expect(a.connected).toBe(true));
+      await wait(500); // ~4× deadAfterMs
+      expect(host.stats()).toEqual({ groups: 1, tabs: 1 });
+      expect(a.connected).toBe(true);
+    });
+
+    it('a frozen tab is dropped, then rejoins by itself when it wakes up (reinit)', async () => {
+      const s1 = sseResponse();
+      const s2 = sseResponse();
+      const { f, host } = setup([s1, s2], live);
+      const fz = freezable(host);
+      const a = new SharedEventSource(URL_, { channelName: `frz${++n}`, worker: fz.worker, reconnectBaseDelay: 20 });
+      open.push(a);
+      await a.connect();
+      await until(() => expect(a.connected).toBe(true));
+      s1.push('event: m\nid: 7\ndata: 1\n\n');
+      await until(() => expect(a.lastEventId).toBe('7'));
+
+      fz.freeze();
+      await until(() => expect(host.stats()).toEqual({ groups: 0, tabs: 0 })); // presumed dead, stream closed
+      await until(() => expect(s1.cancelled).toBe(true));
+
+      fz.thaw(); // the queued ping reaches the tab → pong → reinit → fresh init
+      await until(() => expect(host.stats()).toEqual({ groups: 1, tabs: 1 }));
+      await until(() => expect(f.calls).toHaveLength(2));
+      expect(f.calls[1]!.headers.get('last-event-id')).toBe('7'); // resumes where it was
+      await until(() => expect(a.connected).toBe(true));
+    });
   });
 });

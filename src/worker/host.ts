@@ -4,6 +4,8 @@ import type { PageVisibility, SharedEventSourceOptions } from '../types';
 import type { FromWorker, PortLike, ToWorker, WorkerInit, WorkerOptions } from './protocol';
 
 const CALL_TIMEOUT_MS = 5000;
+const PING_INTERVAL_MS = 15_000;
+const DEAD_AFTER_MS = 60_000;
 const KEYS: (keyof WorkerOptions)[] = [
   'method', 'body', 'credentials', 'reconnect', 'reconnectBaseDelay', 'reconnectMaxDelay', 'reconnectMaxRetries',
   'minUptime', 'heartbeatTimeout', 'maxEventSize', 'authScheme', 'allowInsecure', 'parse', 'dedupeWindow',
@@ -32,9 +34,12 @@ interface Pending {
  * the tabs already use. Tabs reach it through MessagePorts only to hand over options, and to
  * answer `auth()` / `headers()` calls (those functions cannot live in a worker).
  */
-export function createWorkerHost(deps: { fetch?: typeof fetch; callTimeoutMs?: number } = {}) {
+export function createWorkerHost(deps: { fetch?: typeof fetch; callTimeoutMs?: number; pingIntervalMs?: number; deadAfterMs?: number } = {}) {
   const groups = new Map<string, Group>();
   const pending = new Map<string, Pending>();
+  /** tabId → last time we heard from it (any message). */
+  const lastSeen = new Map<string, number>();
+  let pinger: ReturnType<typeof setInterval> | null = null;
   let seq = 0;
 
   function ask(port: PortLike, kind: 'auth' | 'headers', ctx: { refresh: boolean }): Promise<unknown> {
@@ -69,7 +74,7 @@ export function createWorkerHost(deps: { fetch?: typeof fetch; callTimeoutMs?: n
         return await ask(port, kind, ctx);
       } catch (e) {
         if (!(e instanceof TimeoutError)) throw e; // the tab's own callback failed: that is the answer
-        group.ports.delete(tabId);
+        bye(tabId); // silent → presumed gone
       }
     }
     throw new SseError('auth', 'No open tab could provide credentials');
@@ -114,6 +119,7 @@ export function createWorkerHost(deps: { fetch?: typeof fetch; callTimeoutMs?: n
       groups.set(m.key, g);
       group = g;
     }
+    startPinger();
     group.ports.set(m.tabId, port);
     const g = group;
     void g.ready.then(
@@ -123,6 +129,7 @@ export function createWorkerHost(deps: { fetch?: typeof fetch; callTimeoutMs?: n
   }
 
   function bye(tabId: string): void {
+    lastSeen.delete(tabId);
     for (const [key, g] of groups) {
       if (!g.ports.delete(tabId)) continue;
       if (g.hiddenBy.delete(tabId)) g.notifyVis();
@@ -131,12 +138,48 @@ export function createWorkerHost(deps: { fetch?: typeof fetch; callTimeoutMs?: n
         groups.delete(key);
       }
     }
+    if (groups.size === 0) stopPinger();
+  }
+
+  /**
+   * A tab that crashed or froze never says goodbye. Ping every port; one that stays silent for
+   * `deadAfterMs` is dropped (and the stream closed if it was the last). A tab that was only frozen
+   * answers a later ping, is told to `reinit`, and joins again with a fresh `init`.
+   */
+  function startPinger(): void {
+    if (pinger) return;
+    pinger = setInterval(() => {
+      const now = Date.now();
+      for (const g of [...groups.values()]) {
+        for (const [tabId, port] of [...g.ports]) {
+          if (now - (lastSeen.get(tabId) ?? now) > (deps.deadAfterMs ?? DEAD_AFTER_MS)) {
+            bye(tabId);
+            continue;
+          }
+          try {
+            port.postMessage({ t: 'ping' } satisfies FromWorker);
+          } catch {
+            bye(tabId);
+          }
+        }
+      }
+    }, deps.pingIntervalMs ?? PING_INTERVAL_MS);
+  }
+  function stopPinger(): void {
+    if (pinger) clearInterval(pinger);
+    pinger = null;
   }
 
   function handle(port: PortLike, data: unknown): void {
     if (typeof data !== 'object' || data === null) return;
     const m = data as ToWorker;
+    if ('tabId' in m && typeof m.tabId === 'string') lastSeen.set(m.tabId, Date.now());
     switch (m.t) {
+      case 'pong':
+        if (typeof m.tabId === 'string' && ![...groups.values()].some((g) => g.ports.has(m.tabId))) {
+          port.postMessage({ t: 'reinit' } satisfies FromWorker); // we had dropped it: have it join again
+        }
+        break;
       case 'init':
         if (typeof m.key === 'string' && m.key.length <= 256 && typeof m.url === 'string' && typeof m.tabId === 'string') {
           try {
@@ -178,8 +221,13 @@ export function createWorkerHost(deps: { fetch?: typeof fetch; callTimeoutMs?: n
       port.onmessage = (e) => handle(port, e.data);
       port.start?.();
     },
+    /** For tests / diagnostics. */
+    stats(): { groups: number; tabs: number } {
+      return { groups: groups.size, tabs: [...groups.values()].reduce((n, g) => n + g.ports.size, 0) };
+    },
     /** For tests / shutdown. */
     dispose(): void {
+      stopPinger();
       for (const g of groups.values()) g.core.disconnect();
       groups.clear();
       for (const p of pending.values()) clearTimeout(p.timer);

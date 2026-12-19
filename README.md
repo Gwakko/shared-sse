@@ -449,6 +449,7 @@ const sse = new SharedEventSource('/api/stream', {
 - **`auth()` / `headers()` stay in the tab.** The worker cannot call page functions, so it asks one open tab (a tab that stays silent for 5 s is presumed closed and the next is asked). The refresh-once-on-401 flow works the same.
 - `tabRole` is always `'follower'` and `onLeaderChange` never fires: nobody leads among the tabs.
 - The stream closes when the **last** tab leaves.
+- **Crashed or frozen tabs are detected.** The worker pings every tab (15 s); one that stays silent for 60 s is dropped, and the stream closes if none is left. A tab that was only frozen answers a later ping, is told to rejoin and does so by itself, resuming from its `Last-Event-ID`.
 - **`pauseWhenHidden` works on the whole group:** each tab reports its visibility to the worker, which pauses the stream when *every* tab is hidden (after the delay, with the usual "is anyone visible?" check) and resumes from `Last-Event-ID` when any tab becomes visible; closing the last visible tab (only hidden ones remain) pauses it too.
 - Everything else works unchanged: `topics`, `authenticate()`, `reconnect()`, `stream()`, metrics, persistence (tab side), `sync()`.
 - **Not supported with `worker`** (rejected at construction): `fetch`, a function `parse`, `tokenRefresh.expiresAt`, a non-string `body`.
