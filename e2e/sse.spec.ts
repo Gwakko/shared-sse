@@ -85,6 +85,37 @@ for (const election of ['locks', 'broadcast']) {
   });
 }
 
+/** Pretend the tab is hidden / visible (headless browsers have no real tab switching). */
+const setHidden = (p: Page, hidden: boolean) =>
+  p.evaluate((h) => {
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => h });
+    document.dispatchEvent(new Event('visibilitychange'));
+  }, hidden);
+
+test('pauseWhenHidden: the stream closes while every tab is hidden and resumes, losslessly, when one shows', async ({ browser }) => {
+  const ctx = await browser.newContext();
+  const [a, b] = [await openTab(ctx, { pauseHidden: '300' }), await openTab(ctx, { pauseHidden: '300' })];
+  for (const t of [a, b]) await connected(t);
+  await expect.poll(clients).toBe(1);
+  const first = await publish('v');
+  for (const t of [a, b]) await expect.poll(() => events(t, ['v'])).toEqual([`v:${first}`]);
+
+  await setHidden(a, true);
+  await new Promise((r) => setTimeout(r, 1200));
+  expect(await clients()).toBe(1); // b is still visible: keep streaming
+
+  await setHidden(b, true);
+  await expect.poll(clients, { timeout: 8000 }).toBe(0); // everybody hidden: closed
+  const missed = await publish('v');
+  await new Promise((r) => setTimeout(r, 400));
+  expect(await events(a, ['v'])).toEqual([`v:${first}`]);
+
+  await setHidden(a, false);
+  for (const t of [a, b]) await expect.poll(() => events(t, ['v']), { timeout: 10_000 }).toEqual([`v:${first}`, `v:${missed}`]);
+  await expect.poll(clients).toBe(1);
+  await ctx.close();
+});
+
 test('reload keeps sessionStorage: the replay covers exactly what was missed', async ({ browser }) => {
   const ctx = await browser.newContext();
   const page = await openTab(ctx, { storage: 'session' });

@@ -12,6 +12,7 @@
   if (q.get('election')) opts.election = q.get('election');
   if (q.has('topics')) opts.topics = q.get('topics') === '' ? [] : q.get('topics').split(',');
   if (q.get('worker')) opts.worker = '/dist/worker.global.js'; // the library creates the SharedWorker
+  if (q.get('pauseHidden')) opts.pauseWhenHidden = Number(q.get('pauseHidden'));
   if (q.get('silence')) opts.workerSilenceMs = Number(q.get('silence'));
   if (q.get('storage') === 'session') opts.storage = webStorage('session');
   window.sse = new SharedEventSource(`http://localhost:${q.get('port')}/stream`, opts);

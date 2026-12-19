@@ -557,4 +557,4 @@ See [`CHANGELOG.md`](CHANGELOG.md) for release notes.
 
 ## Ideas for further hardening (not implemented)
 
-bfcache and `pauseWhenHidden` e2e scenarios.
+a bfcache e2e scenario.
