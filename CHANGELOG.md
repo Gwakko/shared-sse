@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.15.0
 - **SSR safety:** the Vue, Angular and Svelte adapters no longer open a stream while server-side rendering (no `window`); `server: true` opts in.
 - **`initial`:** seed `latest()` and the adapters' hooks with server-rendered values (hydration-friendly).
 
