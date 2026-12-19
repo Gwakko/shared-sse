@@ -126,6 +126,7 @@ Node.js, Go and PHP servers implementing the full server checklist, plus a contr
 | `maxEventSize` | 1 MiB | |
 | `parse` | `auto` | `auto` / `json` / `text` / `(data, event) => value` |
 | `dedupeWindow` | 256 | recent ids kept; 0 = off |
+| `resyncEvent` | `'resync'` | server event meaning "my ids restarted": resets the dedupe window and resume cursor (`false` = off) |
 | `election` | `auto` | `auto` = Web Locks if available, else BroadcastChannel · `locks` · `broadcast` |
 | `pauseWhenHidden` | off | ms all tabs must stay hidden before the stream is closed (try 30 000 – 300 000) |
 | `pageVisibility` | `document` | `{ hidden, onChange(fn) }` override for Electron / tests |
@@ -175,3 +176,12 @@ new SharedEventSource('/api/stream', { pauseWhenHidden: 60_000 });
 ## Ideas for further hardening (not implemented)
 
 SharedWorker transport, server-side topic subscriptions, token-expiry-aware proactive refresh, metrics hooks, persisted `lastEventId`, real-browser e2e tests (Playwright).
+
+### Server restarts that reuse ids
+
+The dedupe window drops an event whose `id` was seen recently (needed after a leader handover, where the
+new stream replays inclusively). A server that restarts its counter would therefore look like a replay.
+Have the server send `event: resync` (the reference servers in `examples/` already do) when it cannot
+honour `Last-Event-ID`: the library then clears the window and the stored cursor, and your handlers still
+receive the `resync` event so you can reload state. Alternatively use globally unique ids or `dedupeWindow: 0`.
+An empty `id:` is never used for deduplication.

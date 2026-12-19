@@ -128,6 +128,13 @@ export interface SharedEventSourceOptions<TEvents extends EventMap = EventMap>
   channelName?: string;
   /** Recent ids remembered to drop duplicates after a leader handover (default 256, 0 = off). */
   dedupeWindow?: number;
+  /**
+   * Name of the server event that means "my ids restarted / history is gone"
+   * (default `'resync'`, `false` = off). On it the dedupe window and the resume
+   * cursor are reset, so a restarted server that reuses ids is not mistaken for
+   * duplicates. The event itself is still delivered to your handlers.
+   */
+  resyncEvent?: string | false;
   /** Max un-consumed items buffered per `stream()` (default 1000). */
   streamBuffer?: number;
   /**

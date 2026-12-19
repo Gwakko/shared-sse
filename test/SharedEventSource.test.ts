@@ -217,6 +217,68 @@ describe('SharedEventSource — leader handover', () => {
     await until(() => expect(got).toEqual([1, 2, 3])); // 11 was de-duplicated
   });
 
+  describe('server restart reusing ids', () => {
+    async function pair(opts: Record<string, unknown> = {}) {
+      const s1 = sseResponse();
+      const f = scriptedFetch([s1, sseResponse()]);
+      const ch = `resync-${++n}`;
+      const a = tab(f, opts, ch).sse;
+      await a.connect();
+      const b = tab(f, opts, ch).sse;
+      await b.connect();
+      const got: Record<string, unknown[]> = { a: [], b: [] };
+      a.on('m', (d) => got.a!.push(d));
+      b.on('m', (d) => got.b!.push(d));
+      await until(() => expect(a.connected).toBe(true));
+      return { s1, f, a, b, got };
+    }
+
+    it('after a `resync` event, reused ids are delivered, not dropped as duplicates', async () => {
+      const { s1, a, b, got } = await pair();
+      s1.push('event: m\nid: 1\ndata: "x1"\n\nevent: m\nid: 2\ndata: "x2"\n\n');
+      await until(() => expect(got.b).toEqual(['x1', 'x2']));
+      // Server restarted: ids start from 1 again.
+      s1.push('event: resync\ndata: {"reason":"restart"}\n\n');
+      s1.push('event: m\nid: 1\ndata: "y1"\n\nevent: m\nid: 2\ndata: "y2"\n\n');
+      await until(() => expect(got.a).toEqual(['x1', 'x2', 'y1', 'y2']));
+      await until(() => expect(got.b).toEqual(['x1', 'x2', 'y1', 'y2']));
+      expect(a.lastEventId).toBe('2');
+      expect(b.lastEventId).toBe('2');
+    });
+
+    it('the stale cursor is forgotten: a reconnect right after `resync` sends no Last-Event-ID', async () => {
+      const { s1, f, a, b } = await pair();
+      s1.push('event: m\nid: 41\ndata: 1\n\n');
+      await until(() => expect(b.lastEventId).toBe('41'));
+      s1.push('event: resync\ndata: {}\n\n');
+      await until(() => expect(b.lastEventId).toBeUndefined());
+      expect(a.lastEventId).toBeUndefined();
+      s1.close();
+      await until(() => expect(f.calls).toHaveLength(2));
+      expect(f.calls[1]!.headers.has('last-event-id')).toBe(false);
+    });
+
+    it('resyncEvent: false keeps the old behaviour (the window still dedupes)', async () => {
+      const { s1, got } = await pair({ resyncEvent: false });
+      s1.push('event: m\nid: 1\ndata: "x"\n\nevent: resync\ndata: {}\n\nevent: m\nid: 1\ndata: "y"\n\n');
+      await until(() => expect(got.b).toEqual(['x']));
+      await new Promise((r) => setTimeout(r, 80));
+      expect(got.b).toEqual(['x']);
+    });
+
+    it('a custom resyncEvent name is honoured', async () => {
+      const { s1, got } = await pair({ resyncEvent: 'epoch' });
+      s1.push('event: m\nid: 1\ndata: "x"\n\nevent: epoch\ndata: {}\n\nevent: m\nid: 1\ndata: "y"\n\n');
+      await until(() => expect(got.b).toEqual(['x', 'y']));
+    });
+
+    it('an empty `id:` is not an identity: such events are never deduplicated', async () => {
+      const { s1, got } = await pair();
+      s1.push('event: m\nid:\ndata: "p"\n\nevent: m\nid:\ndata: "q"\n\n');
+      await until(() => expect(got.b).toEqual(['p', 'q']));
+    });
+  });
+
   it('does not stampede a dead server: only the leader retries, followers stay put', async () => {
     const f = scriptedFetch([new Error('down')]);
     const ch = 'storm-1';

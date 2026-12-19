@@ -76,4 +76,8 @@ export class RecentIds {
     if (this.set.size > this.size) this.set.delete(this.set.values().next().value as string);
     return true;
   }
+
+  clear(): void {
+    this.set.clear();
+  }
 }

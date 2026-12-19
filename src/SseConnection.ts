@@ -96,6 +96,11 @@ export class SseConnection implements Disposable {
     return this._lastEventId;
   }
 
+  /** Forget the resume cursor (the server told us its ids restarted). */
+  resetCursor(): void {
+    this._lastEventId = undefined;
+  }
+
   /** Last fatal / terminal error, if any. */
   get error(): SseError | undefined {
     return this.lastError;

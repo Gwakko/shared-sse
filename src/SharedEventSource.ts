@@ -462,6 +462,7 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
       this.bus.broadcast(BUS.LIFECYCLE, { type: 'error', error: new SseError('parse', `Invalid payload for "${m.event}": ${(e as Error).message}`).toJSON() });
       return;
     }
+    if (this.isResync(m.event)) conn.resetCursor(); // ids restart: never resume from (or advertise) a stale one
     const wire: WireMessage = { event: m.event, data, id: m.id, lastEventId: conn.lastEventId };
     this.bus.broadcast(BUS.MESSAGE, wire);
   }
@@ -480,10 +481,22 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
 
   // ─── every tab ────────────────────────────────────────────────────────────
 
+  private isResync(event: string): boolean {
+    const r = this.options.resyncEvent;
+    return r !== false && event === (r ?? 'resync');
+  }
+
   private onWireMessage(m: WireMessage): void {
     if (typeof m?.event !== 'string') return;
+    if (this.isResync(m.event)) {
+      this.seen.clear();
+      this._lastEventId = undefined;
+      this.cursorFromStorage = false;
+      this.store?.clearLastEventId();
+    }
     // Dedupe only on an id the event carried itself: events inherit nothing.
-    if (m.id !== undefined && !this.seen.add(m.id)) {
+    // (An empty id is "reset the cursor" in the spec, not an identity.)
+    if (m.id && !this.seen.add(m.id)) {
       this.log.debug('[SharedSSE] dropped duplicate', m.id);
       return;
     }
