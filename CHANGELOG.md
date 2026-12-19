@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.0
 - **Angular adapter** (`@gwakko/shared-sse/angular`): `provideSharedEventSource`, `injectSharedEventSource`, `sseEvent` / `sseStatus` / `sseAuth` signals and `sse$` Observable.
 
 ## 0.6.0
