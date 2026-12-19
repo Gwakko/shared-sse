@@ -190,7 +190,11 @@ function stream(): never
         $select->execute([$cursor]);
         $rows = $select->fetchAll();
         foreach ($rows as $r) {
-            // $r['event'] was validated against EVENT_NAME on the way in; data is JSON.
+            // Defense in depth: re-check what comes out of the DB (a poisoned row must not inject lines).
+            if (!preg_match(EVENT_NAME, (string) $r['event'])) {
+                $cursor = (int) $r['id'];
+                continue;
+            }
             if (!$emit("id: {$r['id']}\nevent: {$r['event']}\ndata: {$r['data']}\n\n")) {
                 exit;
             }

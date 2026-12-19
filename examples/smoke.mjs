@@ -133,6 +133,12 @@ if (process.env.BUFFER_SIZE) {
 console.log('publish validation');
 r = await publish('bad\nevent: injected', 1);
 ok(r.status === 422 || r.status === 400, 'event name with newline rejected', r.status);
+for (const bad of ['tick\n', '\ntick', 'a\r', 'a\r\nb', 'a b', '', 'x'.repeat(65)]) {
+  r = await publish(bad, 1);
+  ok(r.status === 422 || r.status === 400, `event name ${JSON.stringify(bad.slice(0, 12))} rejected`, r.status);
+}
+r = await publish('x'.repeat(64), 1);
+ok(r.status === 201, 'event name of exactly 64 valid chars accepted', r.status);
 r = await fetch(`${base}/publish`, { method: 'POST', headers: { ...auth, 'Content-Type': 'application/json' }, body: '{nope' });
 ok(r.status === 400, 'invalid JSON → 400', r.status);
 r = await fetch(`${base}/publish`, { method: 'POST', headers: { ...auth, 'Content-Type': 'application/json' }, body: JSON.stringify({ event: 'big', data: 'x'.repeat(200_000) }) });

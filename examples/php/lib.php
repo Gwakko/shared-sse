@@ -16,7 +16,9 @@ function cfg(string $key, string $default): string
     return $v === false || $v === '' ? $default : $v;
 }
 
-const EVENT_NAME = '/^[A-Za-z0-9._:-]{1,64}$/'; // never put raw client text into `event:`
+// `\z`, not `$`: in PCRE `$` also matches before a trailing "\n", which would let
+// "tick\n" through and inject a line into the SSE stream.
+const EVENT_NAME = '/^[A-Za-z0-9._:-]{1,64}\z/'; // never put raw client text into `event:`
 
 function db(): PDO
 {
