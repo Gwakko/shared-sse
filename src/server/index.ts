@@ -83,6 +83,13 @@ export interface SseHub {
    * the stream was opened. Authenticate BEFORE calling this.
    */
   handle(req: HubRequest, res: HubResponse, options?: HandleOptions): boolean;
+  /**
+   * End the streams whose tag matches (same forms as `publish`'s `to`): call it on logout or when a
+   * token is revoked. The clients reconnect, and your authentication refuses them. Returns how many were closed.
+   */
+  disconnect(match: PublishOptions['to']): number;
+  /** Open streams, optionally only those whose tag matches. */
+  count(match?: PublishOptions['to']): number;
   /** Open streams. */
   readonly size: number;
   /** The id the next event will get. */
@@ -196,6 +203,28 @@ export function createSseHub(options: SseHubOptions = {}): SseHub {
         clients.delete(client);
       });
       return true;
+    },
+
+    disconnect(match) {
+      const m = audience(match);
+      if (!m) return 0;
+      let n = 0;
+      for (const c of [...clients]) {
+        if (!m(c.tag)) continue;
+        if (c.keepAlive) clearInterval(c.keepAlive);
+        c.keepAlive = null;
+        clients.delete(c);
+        c.res.end();
+        n++;
+      }
+      return n;
+    },
+    count(match) {
+      const m = audience(match);
+      if (!m) return clients.size;
+      let n = 0;
+      for (const c of clients) if (m(c.tag)) n++;
+      return n;
     },
 
     get size() {

@@ -149,4 +149,26 @@ describe('server hub — targeted events (tag / to)', () => {
     const bobAgain = client(`${url}?user=bob`, { lastEventId: '0' }); // replay honours the audience too
     await until(() => expect(bobAgain.got.map((m) => JSON.parse(m.data))).toEqual(['for both', 'everyone']));
   });
+
+  it('count() and disconnect() work per tag (logout / revoked token)', async () => {
+    hub = createSseHub({ keepAliveMs: 50 });
+    server = createServer((req, res) => hub.handle(req, res, { tag: new URL(req.url!, 'http://x').searchParams.get('user') }));
+    server.on('connection', (s) => {
+      sockets.add(s);
+      s.on('close', () => sockets.delete(s));
+    });
+    await new Promise<void>((r) => server!.listen(0, '127.0.0.1', r));
+    const url = `http://127.0.0.1:${(server!.address() as AddressInfo).port}/stream`;
+    const a1 = client(`${url}?user=alice`, { reconnect: false });
+    const a2 = client(`${url}?user=alice`, { reconnect: false });
+    const b = client(`${url}?user=bob`, { reconnect: false });
+    await until(() => expect(hub.size).toBe(3));
+    expect(hub.count('alice')).toBe(2);
+    expect(hub.count(['alice', 'bob'])).toBe(3);
+    expect(hub.disconnect('alice')).toBe(2);
+    expect(hub.size).toBe(1);
+    expect(hub.disconnect(undefined)).toBe(0); // no matcher: never "everyone" by accident
+    await until(() => expect([a1.c.state, a2.c.state]).not.toContain('connected'));
+    expect(b.c.state).toBe('connected');
+  });
 });
