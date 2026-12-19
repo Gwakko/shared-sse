@@ -56,6 +56,8 @@ export interface BatchOptions extends ListenOptions {
 }
 
 const NUMERIC_ID = /^\d{1,15}$/;
+const PRESENCE_INTERVAL_MS = 5000;
+const PRESENCE_EXPIRE_MS = 16_000;
 const MAX_LATEST_EVENTS = 200;
 const WORKER_READY_TIMEOUT_MS = 3000;
 const WORKER_SILENCE_MS = 35_000; // the worker pings every 15 s; ~2 missed pings = it is gone
@@ -135,6 +137,9 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
   private readonly cleanups: Unsubscribe[] = [];
   /** `pause()` was called in some tab: the stream stays closed until `resume()`. */
   private held = false;
+  /** tabId → last seen (ms); only with `presence`. Includes this tab. */
+  private readonly peers = new Map<string, number>();
+  private presenceTimer: ReturnType<typeof setInterval> | null = null;
   private readonly latestEvents = new Map<string, { data: unknown; meta: EventMeta; at: number }>();
   private readonly dom = new AbortController();
 
@@ -224,6 +229,7 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
         this.syncStore.set(m.key, m.value);
         this.subs.emit(`$sync:${m.key}`, m.value);
       }),
+      this.bus.subscribe<{ from?: string; left?: boolean; reply?: boolean }>(BUS.PRESENCE, (m) => this.onPresence(m)),
       this.bus.subscribe<{ held: boolean }>(BUS.HOLD, (m) => this.applyHold(!!m?.held)),
       this.bus.subscribe<{ token: string | null }>(BUS.AUTH, (m) => this.applyToken(m?.token ?? null, false)),
       this.bus.subscribe<{ from?: string; history?: boolean }>(BUS.HELLO, (h) => {
@@ -346,6 +352,7 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
     if (this.disposed) return;
     if (this.workerPort) await this.initWorker();
     if (this.disposed) return;
+    this.startPresence();
     this.bus.publish(BUS.HELLO, { from: this.tabId, history: (this.options.history ?? 0) > 0 });
     if (this.topicsEnabled) this.announceTopics();
     this.announceVisibility();
@@ -742,6 +749,54 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
       this.conn.resume();
       this.schedulePause();
     }
+  }
+
+  // ─── presence (opt-in) ────────────────────────────────────────────────────
+
+  /** How many tabs share this connection, this one included. `1` unless `presence: true` is set on the tabs. */
+  get tabCount(): number {
+    return this.options.presence ? Math.max(1, this.peers.size) : 1;
+  }
+
+  /** Called with the new count whenever a tab joins or leaves (needs `presence: true`). */
+  onTabsChange(fn: (count: number) => void): Unsubscribe {
+    return this.subs.on(LIFECYCLE.TABS, (c) => fn(c as number));
+  }
+
+  private startPresence(): void {
+    if (!this.options.presence || this.presenceTimer || this.disposed) return;
+    this.peers.set(this.tabId, Date.now());
+    this.bus.publish(BUS.PRESENCE, { from: this.tabId });
+    this.presenceTimer = setInterval(() => {
+      this.peers.set(this.tabId, Date.now());
+      this.bus.publish(BUS.PRESENCE, { from: this.tabId, reply: true });
+      this.prunePeers();
+    }, PRESENCE_INTERVAL_MS);
+    this.cleanups.push(() => {
+      clearInterval(this.presenceTimer!);
+      this.presenceTimer = null;
+    });
+  }
+
+  private onPresence(m: { from?: string; left?: boolean; reply?: boolean }): void {
+    if (!this.options.presence || typeof m?.from !== 'string' || m.from === this.tabId) return;
+    const before = this.peers.size;
+    if (m.left) this.peers.delete(m.from);
+    else {
+      const known = this.peers.has(m.from);
+      this.peers.set(m.from, Date.now());
+      // A newcomer (not a periodic beat) wants to learn who is here: answer once, quietly.
+      if (!known && !m.reply) this.bus.publish(BUS.PRESENCE, { from: this.tabId, reply: true });
+    }
+    this.prunePeers(false);
+    if (this.peers.size !== before) this.subs.emit(LIFECYCLE.TABS, this.tabCount);
+  }
+
+  private prunePeers(emit = true): void {
+    const before = this.peers.size;
+    const cutoff = Date.now() - PRESENCE_EXPIRE_MS;
+    for (const [id, at] of this.peers) if (id !== this.tabId && at < cutoff) this.peers.delete(id);
+    if (emit && this.peers.size !== before) this.subs.emit(LIFECYCLE.TABS, this.tabCount);
   }
 
   /** Leave the group, close the stream if leader, free everything. */
@@ -1485,6 +1540,7 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
   [Symbol.dispose](): void {
     if (this.disposed) return;
     // Tell the leader this tab no longer counts as "visible".
+    if (this.options.presence) this.bus.publish(BUS.PRESENCE, { from: this.tabId, left: true });
     if (this.vis) this.bus.publish(BUS.VISIBILITY, { visible: false });
     if (this.topicsEnabled) this.bus.publish(BUS.TOPICS, { from: this.tabId, topics: null });
     this.store?.dispose();

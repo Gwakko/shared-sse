@@ -37,6 +37,8 @@ export const BUS = {
   STATE: 'sse:state',
   /** `pause()` / `resume()` from any tab: hold or release the shared stream. */
   HOLD: 'sse:hold',
+  /** `presence`: a tab says it is here (`left: true` = it is going away). */
+  PRESENCE: 'sse:presence',
   /** A tab announces it became visible/hidden (drives pauseWhenHidden). */
   VISIBILITY: 'sse:visibility',
   /** Leader asks "is any tab visible?" before pausing. */
@@ -59,6 +61,7 @@ export const LIFECYCLE = {
   ERROR: '$lifecycle:error',
   AUTH: '$lifecycle:auth',
   ACTIVE: '$lifecycle:active',
+  TABS: '$lifecycle:tabs',
   STATE: '$lifecycle:state',
   ANY: '$any',
 } as const;

@@ -1499,3 +1499,43 @@ describe('SharedEventSource — onGap()', () => {
     await until(() => expect(t2.lastEventId).toBe('5')); // delivery went on
   });
 });
+
+describe('SharedEventSource — presence (tabCount / onTabsChange)', () => {
+  it('counts the tabs sharing the connection as they join and leave, and forgets vanished ones', async () => {
+    const f = scriptedFetch([sseResponse()]);
+    const ch = 'presence-1';
+    const o = { presence: true };
+    const a = tab(f, o, ch).sse;
+    const seen: number[] = [];
+    a.onTabsChange((c) => seen.push(c));
+    expect(a.tabCount).toBe(1);
+    await a.connect();
+    const b = tab(f, o, ch).sse;
+    await b.connect();
+    await until(() => expect(a.tabCount).toBe(2));
+    await until(() => expect(b.tabCount).toBe(2)); // the newcomer learned about the existing tab
+    const c = tab(f, o, ch).sse;
+    await c.connect();
+    await until(() => expect([a.tabCount, b.tabCount, c.tabCount]).toEqual([3, 3, 3]));
+    b[Symbol.dispose]();
+    await until(() => expect([a.tabCount, c.tabCount]).toEqual([2, 2]));
+    expect(seen).toEqual([2, 3, 2]);
+
+    (a as any).peers.set('ghost', Date.now() - 60_000); // a tab that crashed: never said goodbye
+    (a as any).prunePeers();
+    expect(a.tabCount).toBe(2);
+    expect(seen.at(-1)).toBe(2);
+  });
+
+  it('is off by default: no traffic, tabCount is 1, and tabs without it are not counted', async () => {
+    const f = scriptedFetch([sseResponse()]);
+    const ch = 'presence-2';
+    const a = tab(f, {}, ch).sse;
+    const b = tab(f, { presence: true }, ch).sse;
+    await a.connect();
+    await b.connect();
+    await new Promise((r) => setTimeout(r, 100));
+    expect(a.tabCount).toBe(1);
+    expect(b.tabCount).toBe(1); // alone among counting tabs
+  });
+});

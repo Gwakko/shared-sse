@@ -176,6 +176,13 @@ export interface SharedEventSourceOptions<TEvents extends EventMap = EventMap>
    * `meta.replayed === true`. Default 0 (off). Set it on every tab that wants the backlog.
    */
   history?: number;
+  /**
+   * Know how many tabs share the connection: `sse.tabCount`, `sse.onTabsChange()`. Tabs announce
+   * themselves on the BroadcastChannel every 5 s (a few bytes) and when they leave; a tab that
+   * vanished without saying so drops out after ~16 s. Default false (no timer, no traffic).
+   * Set it on every tab that wants the count (tabs without it are not counted).
+   */
+  presence?: boolean;
   /** Query parameter used to send the topics (default `'topics'`). */
   topicsParam?: string;
   /**

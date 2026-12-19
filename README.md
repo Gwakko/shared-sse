@@ -101,6 +101,7 @@ const sse = new SharedEventSource<Events>(url, options);
 | `onBatch(event, fn, { interval?, maxSize?, signal? })` | handle bursts in one call: events are collected and delivered as `[{ data, meta }, …]` every `interval` ms (100) or at `maxSize` (100); the rest is flushed on unsubscribe or dispose. One render per burst instead of one per event |
 | `onStale(event, { after, signal? }, fn)` | `fn(true)` once no such event arrived for `after` ms, `fn(false)` when one arrives again; the clock starts at subscription (or the newest `latest()` event). For "data is stale" banners |
 | `latest(event)` | the newest `{ data, meta }` seen by this tab for that event name (or `undefined`): a synchronous "current value" for state-like events, e.g. `sse.latest('price')?.data`. Includes replayed history; at most 200 names are kept |
+| `tabCount` / `onTabsChange(fn)` | how many tabs share the connection, this one included (needs `presence: true` on the tabs; `1` otherwise). Tabs announce themselves every 5 s and when they leave; one that crashed drops out after ~16 s |
 | `pause()` / `resume()` / `paused` | (also on the adapters' status helpers) hold the shared stream in every tab (state `paused`) until `resume()` from any tab; survives leader changes and tabs that open later, reopens from `Last-Event-ID`. An explicit `reconnect()` does not break the hold |
 | `whenConnected({ timeout?, signal? })` | promise that resolves once the stream is open (immediately if it already is): `await sse.whenConnected({ timeout: 5000 })`. Rejects with `timeout`, the abort reason, `closed` (disposed or stopped on purpose) or the connection error when the state becomes `failed` |
 | `waitFor(event, { filter?, timeout?, signal? })` | promise of the next matching event: `await sse.waitFor('order.confirmed', { filter: (o) => o.id === id, timeout: 5000 })`. Rejects with `SseError` `timeout` / `closed` (disposed) or the abort reason; with `autoTopics` the topic is subscribed only while waiting |
@@ -217,6 +218,7 @@ export class OrdersComponent {
 | `pageVisibility` | `document` | `{ hidden, onChange(fn) }` override for Electron / tests |
 | `storage` / `persist` | none | injectable persistence, see [Storage providers](#storage-providers-injectable-persistence) |
 | `onGap` | – | `({ expected, got, missed, event }) => void` — called when numeric ids skip ahead (events were lost: buffer overflow, a dropping proxy); refetch your state there. Off while `topics` filter the ids (they skip ids on purpose). Counted in `metrics.counters.gaps` |
+| `presence` | `false` | count the tabs sharing the connection (`tabCount`, `onTabsChange`); a tiny BroadcastChannel beat every 5 s, nothing when off |
 | `fetch` / `locks` | globals | inject for tests, polyfills, native runtimes |
 | `method` / `body` | GET | POST streams (e.g. LLM APIs) work too |
 | `reconnect` | `true` | `false` = one attempt, no automatic retries |

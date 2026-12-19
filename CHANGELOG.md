@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+- **`presence: true`:** `tabCount` / `onTabsChange()` — how many tabs share the connection.
+
 ## 0.12.0
 - **`EventSourceCompat`:** the native `EventSource` API on the shared connection — migrate by changing one word.
 - `examples/node-hub`: a reference server built on `@gwakko/shared-sse/server`; it passes the whole contract test (now run against four servers in CI).
