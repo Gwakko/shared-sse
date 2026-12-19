@@ -22,8 +22,11 @@ const until = async (fn, ms = 5000) => {
   }
   return false;
 };
-const publish = (event, data, headers = auth) =>
-  fetch(`${base}/publish`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify({ event, data }) });
+const publish = async (event, data, headers = auth) => {
+  const res = await fetch(`${base}/publish`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify({ event, data }) });
+  if (!res.ok && headers === auth) console.log(`  ! publish ${event} -> HTTP ${res.status} ${(await res.clone().text()).slice(0, 120)}`);
+  return res;
+};
 
 console.log(`\nSmoke: ${base}`);
 
@@ -69,7 +72,7 @@ conn.start();
 ok(await until(() => conn.state === 'connected'), 'client connects');
 await publish('smoke', { n: 1 });
 await publish('smoke', { n: 2 });
-ok(await until(() => got.length >= 2), 'receives 2 published events');
+ok(await until(() => got.length >= 2), 'receives 2 published events', `got ${got.length}, state ${conn.state}`);
 ok(got[0]?.event === 'smoke' && JSON.parse(got[0].data).n === 1, 'event name + JSON payload intact');
 const ids = got.map((m) => Number(m.id));
 ok(ids.every(Number.isFinite) && ids[1] > ids[0], 'ids are numeric and increasing', ids.join(','));
