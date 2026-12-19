@@ -10,7 +10,7 @@ trap cleanup EXIT
 
 PORT=3000 node examples/node/server.mjs >"$TMP/node.log" 2>&1 & pids+=($!)
 (cd examples/go && go build -o "$TMP/sse-go" .) && { PORT=3001 "$TMP/sse-go" >"$TMP/go.log" 2>&1 & pids+=($!); }
-PHP_CLI_SERVER_WORKERS=8 DB_PATH="$TMP/e.sqlite" php -S 127.0.0.1:3002 examples/php/index.php >"$TMP/php.log" 2>&1 & pids+=($!)
+PHP_CLI_SERVER_WORKERS=24 DB_PATH="$TMP/e.sqlite" php -S 127.0.0.1:3002 examples/php/index.php >"$TMP/php.log" 2>&1 & pids+=($!)
 sleep 2
 
 fail=0

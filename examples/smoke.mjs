@@ -22,10 +22,24 @@ const until = async (fn, ms = 5000) => {
   }
   return false;
 };
+// A request can be queued behind a busy worker (PHP's built-in server hands connections to workers up
+// front, even to one that is serving a long stream): give up on it quickly and retry on a new connection.
 const publish = async (event, data, headers = auth) => {
-  const res = await fetch(`${base}/publish`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify({ event, data }) });
-  if (!res.ok && headers === auth) console.log(`  ! publish ${event} -> HTTP ${res.status} ${(await res.clone().text()).slice(0, 120)}`);
-  return res;
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const res = await fetch(`${base}/publish`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...headers },
+        body: JSON.stringify({ event, data }),
+        signal: AbortSignal.timeout(2000),
+      });
+      if (!res.ok && headers === auth) console.log(`  ! publish ${event} -> HTTP ${res.status} ${(await res.clone().text()).slice(0, 120)}`);
+      return res;
+    } catch (e) {
+      if (attempt >= 5 || e?.name !== 'TimeoutError') throw e;
+      console.log(`  ! publish ${event} timed out (attempt ${attempt}); retrying on a new connection`);
+    }
+  }
 };
 
 console.log(`\nSmoke: ${base}`);
