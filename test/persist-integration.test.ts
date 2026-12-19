@@ -199,3 +199,43 @@ describe('persistence — a bad provider can never hurt the stream', () => {
     expect(f.calls[0]!.headers.has('last-event-id')).toBe(false);
   });
 });
+
+describe('persistence — pause() (opt-in)', () => {
+  it('a reload stays on hold with persist.paused, until resume()', async () => {
+    const storage = memoryStorage();
+    const s1 = sseResponse();
+    const first = tab([s1], { storage, persist: { paused: true } }).sse;
+    await first.connect();
+    await until(() => expect(first.connected).toBe(true));
+    first.pause();
+    await until(() => expect(first.state).toBe('paused'));
+    first.disconnect(); // reload
+
+    const second = tab([sseResponse(), sseResponse()], { storage, persist: { paused: true } });
+    await second.sse.connect();
+    await until(() => expect(second.sse.state).toBe('paused'));
+    expect(second.sse.paused).toBe(true);
+    await new Promise((r) => setTimeout(r, 100));
+    expect(second.f.calls).toHaveLength(0); // never opened the stream
+
+    second.sse.resume();
+    await until(() => expect(second.sse.connected).toBe(true));
+    second.sse[Symbol.dispose]();
+
+    const third = tab([sseResponse()], { storage, persist: { paused: true } }); // the hold was cleared
+    await third.sse.connect();
+    await until(() => expect(third.sse.connected).toBe(true));
+    expect(third.sse.paused).toBe(false);
+  });
+
+  it('is off by default: a reload comes back live', async () => {
+    const storage = memoryStorage();
+    const first = tab([sseResponse()], { storage }).sse;
+    await first.connect();
+    first.pause();
+    first.disconnect();
+    const second = tab([sseResponse()], { storage });
+    await second.sse.connect();
+    await until(() => expect(second.sse.connected).toBe(true));
+  });
+});

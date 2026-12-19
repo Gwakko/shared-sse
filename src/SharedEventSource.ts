@@ -365,11 +365,13 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
     const loaded = Promise.all([
       this._lastEventId === undefined ? store.loadLastEventId() : undefined,
       this.runtimeToken === undefined ? store.loadToken() : undefined,
+      store.loadHeld(),
     ]);
     const res = await Promise.race([loaded, timeout]);
     clearTimeout(timer);
     if (!res || this.disposed) return;
-    const [id, token] = res;
+    const [id, token, held] = res;
+    if (held && !this.held) this.held = true; // a live HOLD / STATE from another tab wins if it arrives first
     // Re-check: a live value (HELLO reply, authenticate()) always beats a stored one.
     if (id && this._lastEventId === undefined) {
       this._lastEventId = id;
@@ -726,7 +728,9 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
   }
 
   private applyHold(held: boolean): void {
-    if (this.disposed || held === this.held) return;
+    if (this.disposed) return;
+    this.store?.saveHeld(held);
+    if (held === this.held) return;
     this.held = held;
     if (!this.coordinator.isLeader || !this.conn) return;
     if (held) {

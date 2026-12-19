@@ -274,6 +274,7 @@ All built-ins degrade to memory when the browser blocks storage (sandboxed ifram
 | `maxAge` | 5 min | older cursors are ignored — servers keep a bounded replay buffer |
 | `scope` | – | e.g. the user id: another login can't resume someone else's cursor. Hashed in the key |
 | `token` | **off** | persists the token given to `authenticate()`. Anything in storage is readable by every script on the page; prefer the `auth()` callback reading the session from where you already keep it |
+| `paused` | **off** | keeps a `pause()` across reloads: the page comes back on hold until `resume()` (a group that is already live in another tab wins) |
 
 Safety properties: stored values are treated as **untrusted** (versioned record, length/control-character
 checks → a tampered `1\r\nX-Evil: 1` cursor cannot inject a header; bad records are deleted); a slow async

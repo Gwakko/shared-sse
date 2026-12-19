@@ -12,6 +12,11 @@ export interface PersistOptions {
    * reading from where you already keep the session.
    */
   token?: boolean;
+  /**
+   * Remember `pause()` so a reload (or a new tab, with a shared storage) stays on hold until `resume()`.
+   * Default false: a user who paused and forgot would otherwise come back to a dead page.
+   */
+  paused?: boolean;
   /** Stored cursors older than this (ms) are ignored. Default 5 min (servers keep a bounded replay buffer). */
   maxAge?: number;
   /** Separates data per user/tenant (e.g. user id) so a different login never resumes someone else's cursor. */
@@ -44,6 +49,7 @@ interface Record_ {
 export class StateStore {
   private readonly idKey: string;
   private readonly tokenKey: string;
+  private readonly holdKey: string;
   private readonly maxAge: number;
   private readonly interval: number;
   private pending: string | undefined;
@@ -51,6 +57,7 @@ export class StateStore {
   private disposed = false;
   readonly persistToken: boolean;
   readonly persistId: boolean;
+  readonly persistHold: boolean;
 
   constructor(
     private readonly storage: StorageProvider,
@@ -62,10 +69,12 @@ export class StateStore {
     const ns = [options.prefix ?? 'shared-sse', hash(endpoint), options.scope ? hash(options.scope) : '-'].join(':');
     this.idKey = `${ns}:lei`;
     this.tokenKey = `${ns}:tok`;
+    this.holdKey = `${ns}:hold`;
     this.maxAge = options.maxAge ?? SSE_DEFAULTS.PERSIST_MAX_AGE;
     this.interval = options.interval ?? SSE_DEFAULTS.PERSIST_INTERVAL;
     this.persistId = options.lastEventId ?? true;
     this.persistToken = options.token ?? false;
+    this.persistHold = options.paused ?? false;
   }
 
   // ─── last event id ───────────────────────────────────────────────────────
@@ -113,6 +122,19 @@ export class StateStore {
 
   clearToken(): void {
     this.remove(this.tokenKey);
+  }
+
+  // ─── pause() (opt-in) ────────────────────────────────────────────────────
+
+  async loadHeld(): Promise<boolean> {
+    if (!this.persistHold) return false;
+    return (await this.read(this.holdKey, 1, false)) === '1';
+  }
+
+  saveHeld(held: boolean): void {
+    if (!this.persistHold || this.disposed) return;
+    if (held) this.write(this.holdKey, '1');
+    else this.remove(this.holdKey);
   }
 
   dispose(): void {
