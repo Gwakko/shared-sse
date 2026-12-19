@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+- **Go server library** (`server-go/`, package `ssehub`): the server half of the contract for Go — replay, `resync`, topics, tags (`PublishTo` / `Disconnect`), caps, slow-client eviction, `Stats`. The Go reference server now uses it.
+
 ## 0.15.0
 - **SSR safety:** the Vue, Angular and Svelte adapters no longer open a stream while server-side rendering (no `window`); `server: true` opts in.
 - **`initial`:** seed `latest()` and the adapters' hooks with server-rendered values (hydration-friendly).

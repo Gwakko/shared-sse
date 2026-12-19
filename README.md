@@ -30,6 +30,7 @@ The leader owns the stream. If it closes or dies, another tab takes over and **r
   - [PHP server](#php-server)
   - [Two-tab demo and contract test](#two-tab-demo-and-contract-test)
 - [Server helper (Node)](#server-helper-node)
+- [Server helper (Go)](#server-helper-go)
 - [Server checklist](#server-checklist)
 - [Metrics](#metrics)
 - [Leader election: Web Locks vs BroadcastChannel](#leader-election-web-locks-vs-broadcastchannel)
@@ -380,6 +381,26 @@ It numbers events, keeps a ring buffer, replays after `Last-Event-ID`, sends `re
 **Per-user events:** give each stream a `tag` from your authenticated session (`hub.handle(req, res, { tag: user.id })`) and target events with `hub.publish('notice', data, { to: 'u42' })`; `to` is a value, an array of values or a predicate `(tag) => boolean`. It is enforced for live delivery and for replay. On logout or a revoked token, `hub.disconnect(user.id)` ends that user's streams (clients reconnect and your authentication refuses them); `hub.count(match)` counts them. Streams then see non-consecutive ids, so do not combine this with the client's `onGap`.
 
 It does **not** do authentication, CORS or routing: do those before `handle()`. `publish()` throws on an event name that is not `[A-Za-z0-9._:-]{1,64}`. One process = one hub: with several instances you need a shared log (see the [PHP server](#php-server) for a SQLite-backed one).
+
+## Server helper (Go)
+
+[`server-go/`](server-go) is the same server half as a Go package (standard library only): `github.com/Gwakko/shared-sse/server-go`, package `ssehub`.
+
+```go
+hub := ssehub.New(ssehub.Options{BufferSize: 1000, MaxClients: 1000})
+
+mux.HandleFunc("GET /stream", func(w http.ResponseWriter, r *http.Request) {
+	if !authorised(r) { http.Error(w, "unauthorized", http.StatusUnauthorized); return }
+	hub.ServeStream(w, r, ssehub.StreamOptions{Tag: userID(r)}) // replay, ?topics=, keep-alive, caps
+})
+
+hub.Publish("order.created", map[string]any{"id": 1})
+hub.PublishTo("notice", "hi", func(tag any) bool { return tag == "u42" }) // live delivery AND replay
+hub.Disconnect(func(tag any) bool { return tag == "u42" })                // logout / revoked token
+hub.Close()                                                               // on shutdown, before Server.Shutdown
+```
+
+Same behaviour as the [Node helper](#server-helper-node): numbered events in a ring buffer, `Last-Event-ID` replay, `resync` (restart / gap), `?topics=` (absent = all, empty = none, invalid = 400), `retry:` and keep-alive, proxy-safe headers, client cap (503 + `Retry-After`), eviction of clients that cannot keep up, `Stats()`. No authentication, CORS or routing. The `http.Server` must not set `WriteTimeout` (the hub applies a per-write deadline itself). The [Go reference server](examples/go) is built on it and passes the whole contract test.
 
 ## Server checklist
 
