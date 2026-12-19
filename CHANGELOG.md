@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.1.3
+- package.json: `repository`, `homepage`, `bugs` (links on the npm page).
+
 ## 0.1.2
 - Docs: README with table of contents, API reference, complete options table; changelog.
 - Test: the Web Locks election timing check no longer depends on machine speed.
