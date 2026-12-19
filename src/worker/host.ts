@@ -1,17 +1,21 @@
 import { SharedEventSource } from '../SharedEventSource';
 import { SseError } from '../errors';
-import type { SharedEventSourceOptions } from '../types';
+import type { PageVisibility, SharedEventSourceOptions } from '../types';
 import type { FromWorker, PortLike, ToWorker, WorkerInit, WorkerOptions } from './protocol';
 
 const CALL_TIMEOUT_MS = 5000;
 const KEYS: (keyof WorkerOptions)[] = [
   'method', 'body', 'credentials', 'reconnect', 'reconnectBaseDelay', 'reconnectMaxDelay', 'reconnectMaxRetries',
   'minUptime', 'heartbeatTimeout', 'maxEventSize', 'authScheme', 'allowInsecure', 'parse', 'dedupeWindow',
-  'resyncEvent', 'topicsParam', 'debug', 'tokenRefresh',
+  'resyncEvent', 'topicsParam', 'debug', 'tokenRefresh', 'pauseWhenHidden',
 ];
 
 interface Group {
   core: SharedEventSource;
+  /** Per-tab `hidden`, reported over the ports. The group is hidden when every known tab is. */
+  hiddenBy: Map<string, boolean>;
+  vis: PageVisibility;
+  notifyVis(): void;
   ports: Map<string, PortLike>;
   ready: Promise<void>;
 }
@@ -75,12 +79,28 @@ export function createWorkerHost(deps: { fetch?: typeof fetch; callTimeoutMs?: n
     let group = groups.get(m.key);
     if (!group) {
       const ports = new Map<string, PortLike>();
-      const g = { ports } as Group;
+      const hiddenBy = new Map<string, boolean>();
+      const visFns = new Set<() => void>();
+      const g = {
+        ports,
+        hiddenBy,
+        notifyVis: () => visFns.forEach((fn) => fn()),
+        vis: {
+          get hidden() {
+            return hiddenBy.size > 0 && [...hiddenBy.values()].every(Boolean);
+          },
+          onChange(fn: () => void) {
+            visFns.add(fn);
+            return () => visFns.delete(fn);
+          },
+        },
+      } as unknown as Group;
       const opts: SharedEventSourceOptions = {};
       for (const k of KEYS) if (m.opts?.[k] !== undefined) (opts as Record<string, unknown>)[k] = m.opts[k];
       Object.assign(opts, {
         channelName: m.key,
         election: 'worker-core',
+        pageVisibility: g.vis, // lets the core's pauseWhenHidden see ALL tabs, not a page
         fetch: deps.fetch,
         lastEventId: typeof m.lastEventId === 'string' ? m.lastEventId : undefined,
         topics: m.topics ? [] : undefined,
@@ -105,6 +125,7 @@ export function createWorkerHost(deps: { fetch?: typeof fetch; callTimeoutMs?: n
   function bye(tabId: string): void {
     for (const [key, g] of groups) {
       if (!g.ports.delete(tabId)) continue;
+      if (g.hiddenBy.delete(tabId)) g.notifyVis();
       if (g.ports.size === 0) {
         g.core.disconnect(); // nobody is listening: close the stream
         groups.delete(key);
@@ -129,6 +150,16 @@ export function createWorkerHost(deps: { fetch?: typeof fetch; callTimeoutMs?: n
       case 'bye':
         if (typeof m.tabId === 'string') bye(m.tabId);
         break;
+      case 'vis': {
+        if (typeof m.tabId !== 'string' || typeof m.hidden !== 'boolean') return;
+        for (const g of groups.values()) {
+          if (!g.ports.has(m.tabId)) continue;
+          const before = g.vis.hidden;
+          g.hiddenBy.set(m.tabId, m.hidden);
+          if (g.vis.hidden !== before) g.notifyVis();
+        }
+        break;
+      }
       case 'reply': {
         const p = typeof m.id === 'string' ? pending.get(m.id) : undefined;
         if (!p) return;

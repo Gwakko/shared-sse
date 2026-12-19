@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- `pauseWhenHidden` now works with the SharedWorker transport (the worker pauses when every tab is hidden).
 - **`autoTopics`:** topics follow your handlers (`on` / `once` / `stream`); no manual `subscribe()` needed.
 
 ## 0.4.0

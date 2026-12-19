@@ -348,8 +348,9 @@ const sse = new SharedEventSource('/api/stream', {
 - **`auth()` / `headers()` stay in the tab.** The worker cannot call page functions, so it asks one open tab (a tab that stays silent for 5 s is presumed closed and the next is asked). The refresh-once-on-401 flow works the same.
 - `tabRole` is always `'follower'` and `onLeaderChange` never fires: nobody leads among the tabs.
 - The stream closes when the **last** tab leaves.
+- **`pauseWhenHidden` works on the whole group:** each tab reports its visibility to the worker, which pauses the stream when *every* tab is hidden (after the delay, with the usual "is anyone visible?" check) and resumes from `Last-Event-ID` when any tab becomes visible; closing the last visible tab (only hidden ones remain) pauses it too.
 - Everything else works unchanged: `topics`, `authenticate()`, `reconnect()`, `stream()`, metrics, persistence (tab side), `sync()`.
-- **Not supported with `worker`** (rejected at construction): `fetch`, a function `parse`, `tokenRefresh.expiresAt`, `pauseWhenHidden`, a non-string `body`.
+- **Not supported with `worker`** (rejected at construction): `fetch`, a function `parse`, `tokenRefresh.expiresAt`, a non-string `body`.
 - **Fallback:** where `SharedWorker` does not exist (older Android Chrome, some webviews) and you passed a URL, the library logs a warning and uses the normal tab election, so the same code runs everywhere. If the worker script cannot be loaded or never answers, `onError` fires (`timeout`).
 - Trade-offs vs. tab election: Chrome does not keep pages with a SharedWorker in the bfcache, and the worker's `fetch` shows up in DevTools under the worker, not the page.
 

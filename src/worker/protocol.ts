@@ -20,6 +20,7 @@ export interface WorkerOptions {
   topicsParam?: string;
   debug?: boolean;
   tokenRefresh?: { leadTime?: number; minInterval?: number };
+  pauseWhenHidden?: number;
 }
 
 export interface WorkerInit {
@@ -38,7 +39,7 @@ export interface WorkerInit {
   hasHeaders: boolean;
 }
 
-export type ToWorker = WorkerInit | { t: 'bye'; tabId: string } | { t: 'reply'; id: string; ok: boolean; value?: unknown; error?: string };
+export type ToWorker = WorkerInit | { t: 'bye'; tabId: string } | { t: 'vis'; tabId: string; hidden: boolean } | { t: 'reply'; id: string; ok: boolean; value?: unknown; error?: string };
 
 export type FromWorker = { t: 'ready'; key: string } | { t: 'call'; id: string; kind: 'auth' | 'headers'; ctx: { refresh: boolean } };
 

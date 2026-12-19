@@ -2,12 +2,26 @@ import { describe, it, expect, afterEach, vi } from 'vitest';
 import { SharedEventSource } from '../src/SharedEventSource';
 import { createWorkerHost } from '../src/worker/host';
 import type { SharedEventSourceOptions } from '../src/types';
+import type { PageVisibility } from '../src/types';
 import { scriptedFetch, sseResponse, type FetchStep } from './helpers';
 
 const URL_ = 'https://api.example.com/stream';
 const until = (fn: () => void) => vi.waitFor(fn, { timeout: 3000, interval: 10 });
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 let n = 0;
+
+class FakeVisibility implements PageVisibility {
+  private fns = new Set<() => void>();
+  constructor(public hidden = false) {}
+  onChange(fn: () => void) {
+    this.fns.add(fn);
+    return () => this.fns.delete(fn);
+  }
+  set(hidden: boolean) {
+    this.hidden = hidden;
+    this.fns.forEach((f) => f());
+  }
+}
 
 const open: SharedEventSource<any>[] = [];
 const hosts: ReturnType<typeof createWorkerHost>[] = [];
@@ -167,7 +181,6 @@ describe('SharedWorker transport', () => {
     const { mkWorker } = setup([sseResponse()]);
     const w = mkWorker();
     expect(() => new SharedEventSource(URL_, { worker: w, parse: () => 1 })).toThrow(/worker/);
-    expect(() => new SharedEventSource(URL_, { worker: w, pauseWhenHidden: 1000 })).toThrow(/pauseWhenHidden/);
     expect(() => new SharedEventSource(URL_, { worker: w, fetch: (() => {}) as any })).toThrow(/fetch/);
 
     // No SharedWorker global and only a URL → ordinary election (works, becomes leader).
@@ -190,4 +203,53 @@ describe('SharedWorker transport', () => {
     expect(Date.now() - t0).toBeGreaterThanOrEqual(2500);
     expect(errs).toContain('timeout');
   }, 8000);
+
+  describe('pauseWhenHidden (the worker pauses when ALL tabs are hidden)', () => {
+    const o = { pauseWhenHidden: 40 };
+
+    it('pauses only when every tab is hidden, and resumes from Last-Event-ID when one is visible again', async () => {
+      const s1 = sseResponse();
+      const { f, tab } = setup([s1, sseResponse()]);
+      const va = new FakeVisibility(false);
+      const vb = new FakeVisibility(false);
+      const a = tab({ ...o, pageVisibility: va });
+      const b = tab({ ...o, pageVisibility: vb });
+      await a.connect();
+      await b.connect();
+      await until(() => expect(a.connected).toBe(true));
+      s1.push('event: m\nid: 3\ndata: 1\n\n');
+      await until(() => expect(b.lastEventId).toBe('3'));
+
+      va.set(true); // one hidden, one visible → keep streaming
+      await wait(350);
+      expect(a.state).toBe('connected');
+      expect(s1.cancelled).toBe(false);
+
+      vb.set(true); // all hidden
+      await until(() => expect(a.state).toBe('paused'));
+      expect(b.state).toBe('paused');
+      expect(s1.cancelled).toBe(true);
+
+      va.set(false); // any tab visible → resume
+      await until(() => expect(f.calls).toHaveLength(2));
+      expect(f.calls[1]!.headers.get('last-event-id')).toBe('3');
+      await until(() => expect(a.state).toBe('connected'));
+    });
+
+    it('a visible tab that closes leaves only hidden tabs → the worker pauses', async () => {
+      const s1 = sseResponse();
+      const { tab } = setup([s1]);
+      const va = new FakeVisibility(true);
+      const vb = new FakeVisibility(false);
+      const a = tab({ ...o, pageVisibility: va });
+      const b = tab({ ...o, pageVisibility: vb });
+      await a.connect();
+      await b.connect();
+      await until(() => expect(a.connected).toBe(true));
+      await wait(300);
+      expect(a.state).toBe('connected'); // b is visible
+      b.disconnect();
+      await until(() => expect(a.state).toBe('paused'));
+    });
+  });
 });

@@ -797,7 +797,6 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
       (o.fetch && 'fetch') ||
       (typeof o.parse === 'function' && 'a function `parse`') ||
       (o.tokenRefresh?.expiresAt && 'tokenRefresh.expiresAt') ||
-      (o.pauseWhenHidden !== undefined && 'pauseWhenHidden') ||
       (o.body !== undefined && o.body !== null && typeof o.body !== 'string' && 'a non-string `body`');
     if (bad) throw new SseError('protocol', `${bad} is not supported together with the \`worker\` option`);
     let sw: SharedWorkerLike;
@@ -815,6 +814,11 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
     sw.port.onmessage = (e) => void this.onWorkerMessage(e.data as FromWorker);
     sw.port.start?.();
     return sw.port;
+  }
+
+  /** Worker mode: tell the worker whether this tab is hidden (it pauses when ALL tabs are). */
+  private postVisibility(): void {
+    if (this.workerPort && this.vis) this.postToWorker({ t: 'vis', tabId: this.tabId, hidden: this.vis.hidden });
   }
 
   private postToWorker(m: ToWorker): void {
@@ -846,6 +850,7 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
       resyncEvent: o.resyncEvent,
       topicsParam: o.topicsParam,
       debug: o.debug,
+      pauseWhenHidden: o.pauseWhenHidden,
       tokenRefresh: o.tokenRefresh ? { leadTime: o.tokenRefresh.leadTime, minInterval: o.tokenRefresh.minInterval } : undefined,
     };
     const ready = new Promise<boolean>((resolve) => {
@@ -867,6 +872,7 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
       hasAuth: !!o.auth,
       hasHeaders: !!o.headers,
     });
+    this.postVisibility();
     if (!(await ready) && !this.disposed) {
       this.onLifecycle({ type: 'error', error: new SseError('timeout', 'The SharedWorker did not answer; is the worker script URL correct?').toJSON() });
     }
@@ -999,6 +1005,7 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
         const active = !this.vis!.hidden;
         this.subs.emit(LIFECYCLE.ACTIVE, active);
         this.announceVisibility();
+        this.postVisibility();
         if (!active) this.store?.flush(); // mobile browsers may kill a hidden tab without `pagehide`
         if (this.coordinator.isLeader && this.pauseMs !== undefined) {
           if (active) this.resumeFromPause();
