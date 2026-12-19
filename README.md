@@ -1,6 +1,6 @@
 # Shared SSE
 
-Share **one** Server-Sent Events connection across all browser tabs, with a hardened transport that fixes the well-known `EventSource` problems. Sibling of [`@gwakko/shared-websocket`](../shared-websocket): same leader election + BroadcastChannel fan-out, same React/Vue adapters. Zero runtime dependencies.
+Share **one** Server-Sent Events connection across all browser tabs, with a hardened transport that fixes the well-known `EventSource` problems. Sibling of [`@gwakko/shared-websocket`](https://www.npmjs.com/package/@gwakko/shared-websocket): same leader election + BroadcastChannel fan-out, same React/Vue adapters. Zero runtime dependencies.
 
 ```
 Tab 1 (Leader)         Tab 2 (Follower)      Tab 3 (Follower)
@@ -12,6 +12,28 @@ Tab 1 (Leader)         Tab 2 (Follower)      Tab 3 (Follower)
 ```
 
 The leader owns the stream. If it closes or dies, another tab takes over and **resumes from the shared `Last-Event-ID`**; replayed events are de-duplicated by id.
+
+## Contents
+
+- [Install](#install)
+- [Quick start](#quick-start)
+- [What is fixed vs. native `EventSource`](#what-is-fixed-vs-native-eventsource)
+- [Storage providers (injectable persistence)](#storage-providers-injectable-persistence)
+- [Reference servers](#reference-servers)
+- [Options (most used)](#options-most-used)
+- [Server checklist](#server-checklist)
+- [Leader election: Web Locks vs BroadcastChannel](#leader-election-web-locks-vs-broadcastchannel)
+- [Pausing in the background](#pausing-in-the-background)
+- [Notes & limits](#notes--limits)
+  - [Server restarts that reuse ids](#server-restarts-that-reuse-ids)
+  - [Reserved event names](#reserved-event-names)
+- [Ideas for further hardening (not implemented)](#ideas-for-further-hardening-not-implemented)
+
+## Install
+
+```bash
+npm install @gwakko/shared-sse
+```
 
 ## Quick start
 
@@ -173,10 +195,6 @@ new SharedEventSource('/api/stream', { pauseWhenHidden: 60_000 });
 - Without `BroadcastChannel` (very old browsers) each tab degrades to its own connection instead of crashing.
 - Test with `npm test` (parser, transport policy, tab sharing, and a real-HTTP-server suite).
 
-## Ideas for further hardening (not implemented)
-
-SharedWorker transport, server-side topic subscriptions, token-expiry-aware proactive refresh, metrics hooks, persisted `lastEventId`, real-browser e2e tests (Playwright).
-
 ### Server restarts that reuse ids
 
 The dedupe window drops an event whose `id` was seen recently (needed after a leader handover, where the
@@ -190,3 +208,7 @@ An empty `id:` is never used for deduplication.
 
 Server events whose name starts with `$` are ignored: `$any`, `$lifecycle:*` and `$sync:*` are the library's
 own channels, and a server must not be able to trigger lifecycle hooks or `onSync` handlers by naming events like them.
+
+## Ideas for further hardening (not implemented)
+
+SharedWorker transport, server-side topic subscriptions, token-expiry-aware proactive refresh, metrics hooks, real-browser e2e tests (Playwright).
