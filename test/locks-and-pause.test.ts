@@ -53,13 +53,16 @@ afterEach(() => {
 describe('election: Web Locks', () => {
   it('shares ONE connection and fans events out; leader found without any heartbeat timers', async () => {
     const s = sseResponse();
-    const { f, mk } = group([s]);
+    // A broadcast election would wait the whole electionTimeout; with Web Locks it must not.
+    // Huge window + generous bound: still catches that regression, immune to a slow/busy machine
+    // (a tight wall-clock bound here was a flake source).
+    const { f, mk } = group([s], { electionTimeout: 5000 });
     const a = mk();
     const b = mk();
     const c = mk();
     const t0 = Date.now();
     await Promise.all([a.connect(), b.connect(), c.connect()]);
-    expect(Date.now() - t0).toBeLessThan(150); // broadcast election waits electionTimeout (200 ms default)
+    expect(Date.now() - t0).toBeLessThan(2500);
     expect([a, b, c].filter((t) => t.tabRole === 'leader')).toHaveLength(1);
 
     const got: unknown[][] = [[], [], []];
