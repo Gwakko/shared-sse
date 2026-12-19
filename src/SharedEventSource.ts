@@ -98,7 +98,9 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
   private lastScheduledToken: string | undefined;
   private pauseTimer: ReturnType<typeof setTimeout> | null = null;
   private pausing = false;
-  private readonly subs = new SubscriptionManager();
+  private readonly subs: SubscriptionManager;
+  /** Topics added by `autoTopics` (an explicit `subscribe()` takes a name out of this set). */
+  private readonly autoAdded = new Set<string>();
   private readonly syncStore = new Map<string, unknown>();
   private readonly seen: RecentIds;
   private readonly _metrics: Metrics;
@@ -130,7 +132,9 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
   ) {
     this.url = resolveSafeUrl(url, { credentials: options.credentials, allowInsecure: options.allowInsecure });
     this.log = options.debug ? (options.logger ?? console) : NOOP_LOGGER;
+    this.subs = new SubscriptionManager((e, has) => this.onHandlerChange(e, has));
     this._metrics = new Metrics(options.onMetric);
+    if (options.autoTopics) this.topicsEnabled = true;
     if (options.topics !== undefined) {
       this.topicsEnabled = true;
       for (const t of options.topics) this.ownTopics.add(validTopic(t));
@@ -501,14 +505,33 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
   subscribe(...topics: string[]): void {
     for (const t of topics) validTopic(t);
     if (new Set([...this.ownTopics, ...topics]).size > MAX_TOPICS) throw new SseError('protocol', `At most ${MAX_TOPICS} topics`);
-    for (const t of topics) this.ownTopics.add(t);
+    for (const t of topics) {
+      this.ownTopics.add(t);
+      this.autoAdded.delete(t); // explicit wins: removing the last handler keeps it
+    }
     this.topicsEnabled = true;
     this.onTopicsChanged();
   }
 
   /** Stop wanting these event names; the stream narrows at its next (re)connect. */
   unsubscribe(...topics: string[]): void {
-    for (const t of topics) this.ownTopics.delete(t);
+    for (const t of topics) {
+      this.ownTopics.delete(t);
+      this.autoAdded.delete(t);
+    }
+    this.onTopicsChanged();
+  }
+
+  /** `autoTopics`: an event name is wanted exactly while it has handlers. */
+  private onHandlerChange(event: string, has: boolean): void {
+    if (!this.options.autoTopics || this.disposed || event.startsWith('$') || !TOPIC_RE.test(event)) return;
+    if (has) {
+      if (this.ownTopics.has(event) || this.ownTopics.size >= MAX_TOPICS) return;
+      this.ownTopics.add(event);
+      this.autoAdded.add(event);
+    } else if (this.autoAdded.delete(event)) {
+      this.ownTopics.delete(event);
+    } else return;
     this.onTopicsChanged();
   }
 

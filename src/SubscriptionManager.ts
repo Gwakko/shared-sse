@@ -8,10 +8,15 @@ import type { EventHandler, EventMeta, Unsubscribe } from './types';
 export class SubscriptionManager {
   private handlers = new Map<string, Set<EventHandler>>();
 
+  /** `watch(event, true)` when an event gets its first handler, `watch(event, false)` when it loses its last. */
+  constructor(private readonly watch?: (event: string, hasHandlers: boolean) => void) {}
+
   on(event: string, fn: EventHandler): Unsubscribe {
     let set = this.handlers.get(event);
+    const first = !set;
     if (!set) this.handlers.set(event, (set = new Set()));
     set.add(fn);
+    if (first) this.watch?.(event, true);
     return () => this.off(event, fn);
   }
 
@@ -25,13 +30,16 @@ export class SubscriptionManager {
 
   off(event: string, fn?: EventHandler): void {
     if (!fn) {
-      this.handlers.delete(event);
+      if (this.handlers.delete(event)) this.watch?.(event, false);
       return;
     }
     const set = this.handlers.get(event);
     if (!set) return;
     set.delete(fn);
-    if (set.size === 0) this.handlers.delete(event);
+    if (set.size === 0) {
+      this.handlers.delete(event);
+      this.watch?.(event, false);
+    }
   }
 
   emit(event: string, data: unknown, meta?: EventMeta): void {

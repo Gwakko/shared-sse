@@ -104,6 +104,7 @@ Errors are `SseError` with `code` (`http`, `auth`, `content-type`, `network`, `t
 | Option | Default | |
 |---|---|---|
 | `auth(ctx)` / `authScheme` | – / `Bearer` | token provider; `ctx.refresh` is `true` after a 401/403 |
+| `autoTopics` | `false` | derive topics from `on()` / `once()` / `stream()` handlers, see [Topics](#topics-server-side-filtering) |
 | `topics` / `topicsParam` | – / `topics` | ask the server for only these event names, see [Topics](#topics-server-side-filtering) |
 | `tokenRefresh` | – | refresh the token **before** it expires, see [Proactive token refresh](#proactive-token-refresh) |
 | `headers` | – | static or `({refresh}) => HeadersInit` |
@@ -302,6 +303,7 @@ sse.subscribe('chat.message');     // later, e.g. when a chat panel opens
 sse.unsubscribe('chat.message');
 ```
 
+- **`autoTopics: true`** derives the topics from your handlers, so you cannot forget to subscribe: `on('chat.message', …)`, `once()` and `stream()` subscribe to that name, removing the last handler (or ending the stream) unsubscribes. `onAny()` and lifecycle hooks never add topics, an explicit `subscribe()` is never dropped by it, and the React/Vue hooks get it for free.
 - A **topic is an event name** (`1–64` chars of `A–Z a–z 0–9 . _ : -`); nothing else changes in your handlers.
 - The leader asks for the **union over all tabs**: `GET /stream?topics=chat.message,order.created` (parameter name: `topicsParam`). A new leader first collects the other tabs' topics (≈60 ms), so its first request is already complete.
 - **Growing** the union (a tab subscribes to something new) reopens the stream once, resuming from `Last-Event-ID`; the server replays the newly wanted events newer than the group cursor. **Shrinking** (unsubscribe, tab closed) is applied at the next reconnect, so it never costs a reconnect on its own. A tab that crashes without saying goodbye can only over-subscribe until the next leader change.

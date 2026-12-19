@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+- **`autoTopics`:** topics follow your handlers (`on` / `once` / `stream`); no manual `subscribe()` needed.
+
 ## 0.4.0
 - **SharedWorker transport:** option `worker` — a SharedWorker owns the stream, tabs are plain followers (no election, no handover). `auth()` / `headers()` keep running in the tabs; falls back to tab election where `SharedWorker` is missing. New export `@gwakko/shared-sse/worker` (`dist/worker.global.js`).
 - Option `lastEventId` seeds the group resume cursor.

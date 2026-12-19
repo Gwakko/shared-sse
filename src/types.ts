@@ -140,6 +140,12 @@ export interface SharedEventSourceOptions<TEvents extends EventMap = EventMap>
    * handles. Omit to receive everything. See `subscribe()` / `unsubscribe()`.
    */
   topics?: string[];
+  /**
+   * Derive topics from your handlers: `on()` / `once()` / `stream()` for an event name subscribes
+   * to it, removing the last handler unsubscribes. Implies server-side filtering (`topics: []` when
+   * you pass none). `onAny()` and `$`-prefixed lifecycle names never add topics.
+   */
+  autoTopics?: boolean;
   /** Query parameter used to send the topics (default `'topics'`). */
   topicsParam?: string;
   /**

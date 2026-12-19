@@ -768,6 +768,108 @@ describe('SharedEventSource — topics (server-side filtering)', () => {
   });
 });
 
+describe('SharedEventSource — autoTopics', () => {
+  const topicsOf = (f: { calls: { url: string }[] }, i: number) => new URL(f.calls[i]!.url).searchParams.get('topics');
+  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+  it('handlers decide the topics: on() before connect → the first request already filters', async () => {
+    const f = scriptedFetch([sseResponse()]);
+    const { sse } = tab(f, { autoTopics: true });
+    sse.on('b', () => {});
+    sse.on('a', () => {});
+    sse.on('a', () => {}); // second handler: same topic
+    sse.onAny(() => {}); // never adds a topic
+    await sse.connect();
+    await until(() => expect(f.calls).toHaveLength(1));
+    expect(topicsOf(f, 0)).toBe('a,b');
+    expect(sse.topics.sort()).toEqual(['a', 'b']);
+  });
+
+  it('a handler added later grows the stream once; removing the last handler narrows the next reconnect', async () => {
+    const s1 = sseResponse();
+    const f = scriptedFetch([s1, sseResponse(), sseResponse()]);
+    const { sse } = tab(f, { autoTopics: true });
+    const offA = sse.on('a', () => {});
+    await sse.connect();
+    await until(() => expect(sse.connected).toBe(true));
+    expect(topicsOf(f, 0)).toBe('a');
+
+    const offB1 = sse.on('b', () => {});
+    const offB2 = sse.on('b', () => {});
+    await until(() => expect(f.calls).toHaveLength(2));
+    expect(topicsOf(f, 1)).toBe('a,b');
+
+    offB1(); // 'b' still has a handler
+    expect(sse.topics.sort()).toEqual(['a', 'b']);
+    offB2();
+    offA();
+    expect(sse.topics).toEqual([]);
+    await wait(100);
+    expect(f.calls).toHaveLength(2); // narrowing never reconnects by itself
+  });
+
+  it('once() releases its topic after it fires; stream() holds it until it ends', async () => {
+    const [s1, s2, s3] = [sseResponse(), sseResponse(), sseResponse()];
+    const f = scriptedFetch([s1, s2, s3]);
+    const { sse } = tab(f, { autoTopics: true });
+    await sse.connect();
+    await until(() => expect(sse.connected).toBe(true));
+    sse.once('o', () => {});
+    expect(sse.topics).toEqual(['o']);
+    await until(() => expect(f.calls).toHaveLength(2)); // growth reopened the stream
+    await until(() => expect(sse.connected).toBe(true));
+    s2.push('event: o\ndata: 1\n\n');
+    await until(() => expect(sse.topics).toEqual([]));
+
+    const ac = new AbortController();
+    const it = sse.stream('st', ac.signal);
+    const next = it.next();
+    expect(sse.topics).toEqual(['st']);
+    await until(() => expect(f.calls).toHaveLength(3));
+    await until(() => expect(sse.connected).toBe(true));
+    s3.push('event: st\ndata: 1\n\n');
+    await next;
+    ac.abort();
+    await it.return(undefined);
+    expect(sse.topics).toEqual([]);
+  });
+
+  it('explicit subscribe() wins; lifecycle ($) and invalid names are ignored; without autoTopics nothing is derived', async () => {
+    const f = scriptedFetch([sseResponse()]);
+    const { sse } = tab(f, { autoTopics: true });
+    sse.subscribe('keep');
+    const off = sse.on('keep', () => {});
+    off();
+    expect(sse.topics).toEqual(['keep']); // explicit: survives the last handler
+    sse.onConnect(() => {}); // $lifecycle:connect
+    sse.on('not valid!', () => {});
+    expect(sse.topics).toEqual(['keep']);
+
+    const plain = tab(f, { topics: [] }).sse;
+    plain.on('x', () => {});
+    expect(plain.topics).toEqual([]);
+  });
+
+  it('works across tabs: each tab\'s handlers add to the union, and a closed tab drops out', async () => {
+    const s1 = sseResponse();
+    const f = scriptedFetch([s1, sseResponse()]);
+    const ch = 'autotopics-2';
+    const a = tab(f, { autoTopics: true }, ch).sse;
+    a.on('x', () => {});
+    await a.connect();
+    const b = tab(f, { autoTopics: true }, ch).sse;
+    b.on('y', () => {});
+    await b.connect();
+    await until(() => expect(topicsOf(f, f.calls.length - 1)).toBe('x,y'));
+    b.disconnect();
+    await wait(100);
+    const n = f.calls.length;
+    s1.close();
+    await until(() => expect(f.calls.length).toBe(n + 1));
+    expect(topicsOf(f, n)).toBe('x');
+  });
+});
+
 describe('SharedEventSource — auth', () => {
   it('sends the token as an Authorization header, never in the URL', async () => {
     const { sse, f } = tab([sseResponse()], { auth: () => 'tok123' });
