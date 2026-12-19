@@ -16,6 +16,6 @@ sleep 2
 fail=0
 for port in 3000 3001 3002; do
   echo "== server :$port"
-  node examples/smoke.mjs "http://127.0.0.1:$port" || fail=1
+  node examples/smoke.mjs "http://127.0.0.1:$port" || { fail=1; echo "--- server logs ($port) ---"; tail -n 40 "$TMP"/*.log; }
 done
 exit $fail
