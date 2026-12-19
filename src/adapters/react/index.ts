@@ -111,6 +111,10 @@ export interface SseStatus {
   state: ConnectionState;
   connected: boolean;
   tabRole: TabRole;
+  /** The group was put on hold with `pause()` (not the automatic pause-when-hidden). */
+  paused: boolean;
+  pause: () => void;
+  resume: () => void;
 }
 
 /** Connection state of the shared stream + this tab's role. */
@@ -123,7 +127,14 @@ export function useSseStatus(): SseStatus {
     force((n) => n + 1); // pick up state that changed before we subscribed
     return () => offs.forEach((o) => o());
   }, [sse]);
-  return { state: sse?.state ?? 'idle', connected: sse?.connected ?? false, tabRole: sse?.tabRole ?? 'follower' };
+  return {
+    state: sse?.state ?? 'idle',
+    connected: sse?.connected ?? false,
+    tabRole: sse?.tabRole ?? 'follower',
+    paused: sse?.paused ?? false,
+    pause: () => sse?.pause(),
+    resume: () => sse?.resume(),
+  };
 }
 
 export interface SseLifecycleHandlers {

@@ -76,17 +76,36 @@ export function sseStale(event: string, after: number): Signal<boolean> {
 }
 
 /** Connection state and role as signals (injection context). */
-export function sseStatus(): { state: Signal<ConnectionState>; tabRole: Signal<TabRole>; reconnect: () => void } {
+export function sseStatus(): {
+  state: Signal<ConnectionState>;
+  tabRole: Signal<TabRole>;
+  /** On hold because of `pause()` (not the automatic pause-when-hidden). */
+  paused: Signal<boolean>;
+  reconnect: () => void;
+  pause: () => void;
+  resume: () => void;
+} {
   assertInInjectionContext(sseStatus);
   const sse = injectSharedEventSource();
   const state = signal<ConnectionState>(sse.state);
   const tabRole = signal<TabRole>(sse.tabRole);
+  const paused = signal(sse.paused);
   const offs = [
-    sse.onStateChange((s) => state.set(s)),
+    sse.onStateChange((s) => {
+      state.set(s);
+      paused.set(sse.paused);
+    }),
     sse.onLeaderChange(() => tabRole.set(sse.tabRole)),
   ];
   inject(DestroyRef).onDestroy(() => offs.forEach((o) => o()));
-  return { state: state.asReadonly(), tabRole: tabRole.asReadonly(), reconnect: () => sse.reconnect() };
+  return {
+    state: state.asReadonly(),
+    tabRole: tabRole.asReadonly(),
+    paused: paused.asReadonly(),
+    reconnect: () => sse.reconnect(),
+    pause: () => sse.pause(),
+    resume: () => sse.resume(),
+  };
 }
 
 /** Whether the user is authenticated for the stream, as a signal (injection context). */

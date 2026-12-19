@@ -67,16 +67,18 @@ export function useSseStatus() {
   const sse = useSharedEventSource();
   const state = ref<ConnectionState>(sse.state);
   const tabRole = ref<TabRole>(sse.tabRole);
+  const paused = ref(sse.paused);
   const offs = [
     sse.onStateChange((s) => {
       state.value = s;
+      paused.value = sse.paused;
     }),
     sse.onLeaderChange(() => {
       tabRole.value = sse.tabRole;
     }),
   ];
   onScopeDispose(() => offs.forEach((o) => o()));
-  return { state: readonly(state), tabRole: readonly(tabRole), reconnect: () => sse.reconnect() };
+  return { state: readonly(state), tabRole: readonly(tabRole), paused: readonly(paused), reconnect: () => sse.reconnect(), pause: () => sse.pause(), resume: () => sse.resume() };
 }
 
 /** Runtime login/logout. */

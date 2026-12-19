@@ -62,9 +62,9 @@ export function sseStale(event: string, after: number, sse: SharedEventSource = 
 }
 
 /** Connection state and role as one store: `$status.state`, `$status.tabRole`. */
-export function sseStatus(sse: SharedEventSource = getSharedEventSource()): Readable<{ state: ConnectionState; tabRole: TabRole }> {
-  return readable({ state: sse.state, tabRole: sse.tabRole }, (set) => {
-    const push = () => set({ state: sse.state, tabRole: sse.tabRole });
+export function sseStatus(sse: SharedEventSource = getSharedEventSource()): Readable<{ state: ConnectionState; tabRole: TabRole; paused: boolean }> {
+  return readable({ state: sse.state, tabRole: sse.tabRole, paused: sse.paused }, (set) => {
+    const push = () => set({ state: sse.state, tabRole: sse.tabRole, paused: sse.paused });
     push();
     const offs = [sse.onStateChange(push), sse.onLeaderChange(push)];
     return () => offs.forEach((o) => o());

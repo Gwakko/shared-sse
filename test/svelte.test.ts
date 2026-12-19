@@ -85,7 +85,11 @@ describe('Svelte adapter', () => {
     const states: string[] = [];
     const unsub = status.subscribe((v) => states.push(`${v.state}/${v.tabRole}`));
     await sse.connect();
-    await until(() => expect(get(status)).toEqual({ state: 'connected', tabRole: 'leader' }));
+    await until(() => expect(get(status)).toEqual({ state: 'connected', tabRole: 'leader', paused: false }));
+    sse.pause();
+    await until(() => expect(get(status)).toEqual({ state: 'paused', tabRole: 'leader', paused: true }));
+    sse.resume();
+    await until(() => expect(get(status).paused).toBe(false));
     expect(states[0]).toBe('idle/follower');
     unsub();
   });

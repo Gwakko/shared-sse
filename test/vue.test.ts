@@ -65,6 +65,11 @@ describe('Vue adapter', () => {
     const status = run(() => useSseStatus());
     await until(() => expect(sse.connected).toBe(true));
     await until(() => expect(status.state.value).toBe('connected'));
+    status.pause();
+    await until(() => expect(status.paused.value).toBe(true));
+    expect(status.state.value).toBe('paused');
+    status.resume();
+    await until(() => expect(status.paused.value).toBe(false));
   });
 
   it('useSseStale() flips with the feed', async () => {
