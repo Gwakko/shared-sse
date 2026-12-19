@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.17.0
 - **`lastEventIdParam`:** also send the resume cursor in the query string (for proxies that strip `Last-Event-ID`); the Node and Go hubs accept it.
 - `npm run size`: gzip size per built entry against a budget, checked in CI (core ≈ 17.7 KB gzip).
 
