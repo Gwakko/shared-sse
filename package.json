@@ -1,6 +1,6 @@
 {
   "name": "@gwakko/shared-sse",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Share ONE Server-Sent Events connection across browser tabs — leader election, BroadcastChannel fan-out, hardened fetch-based transport with sane reconnect",
   "type": "module",
   "main": "./dist/index.cjs",
@@ -57,8 +57,12 @@
     "vue": ">=3.4.0"
   },
   "peerDependenciesMeta": {
-    "react": { "optional": true },
-    "vue": { "optional": true }
+    "react": {
+      "optional": true
+    },
+    "vue": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "@types/react": "^19.2.14",
