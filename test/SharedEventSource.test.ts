@@ -1564,3 +1564,21 @@ describe('SharedEventSource — on() with { throttle }', () => {
     expect(got).toEqual([1, 6]);
   });
 });
+
+describe('SharedEventSource — initial values', () => {
+  it('seeds latest() until the first real event replaces it, without calling handlers', async () => {
+    const s = sseResponse();
+    const { sse } = tab([s], { initial: { price: { v: 42 }, $evil: 1 } });
+    expect(sse.latest('price')).toEqual({ data: { v: 42 }, meta: { event: 'price', id: undefined, lastEventId: undefined, initial: true } });
+    expect(sse.latest('$evil')).toBeUndefined(); // reserved names are not seedable
+    const seen: unknown[] = [];
+    sse.on('price', (d) => seen.push(d));
+    await sse.connect();
+    await until(() => expect(sse.connected).toBe(true));
+    expect(seen).toEqual([]);
+    s.push('event: price\nid: 1\ndata: {"v":43}\n\n');
+    await until(() => expect(sse.latest('price')?.data).toEqual({ v: 43 }));
+    expect(sse.latest('price')?.meta.initial).toBeUndefined();
+    expect(seen).toEqual([{ v: 43 }]);
+  });
+});

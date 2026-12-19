@@ -56,6 +56,8 @@ export interface EventMeta {
   lastEventId?: string;
   /** True for an event replayed from the group's `history` to a tab that opened later (not live). */
   replayed?: boolean;
+  /** True for a value seeded with the `initial` option (it did not come from the stream). */
+  initial?: boolean;
 }
 
 export type EventHandler<T = unknown> = (data: T, meta: EventMeta) => void;
@@ -272,6 +274,13 @@ export interface SharedEventSourceOptions<TEvents extends EventMap = EventMap>
    * so detection is off while topics are in use. Per tab; exceptions are isolated.
    */
   onGap?: (gap: { expected: number; got: number; missed: number; event: string }) => void;
+  /**
+   * Seed `latest()` (and so the adapters' event hooks / stores) with values you already have — typically
+   * the state you rendered on the server — so the first client render matches it and shows data before
+   * the first event arrives. Handlers are not called; the first real event replaces the value.
+   * @example initial: { price: { v: 42 } }
+   */
+  initial?: Record<string, unknown>;
   /**
    * Framework adapters (Vue, Angular, Svelte) do not connect while server-side rendering — there is no
    * `window`, and a page render must not open a stream. Set `true` to connect anyway (e.g. a Node

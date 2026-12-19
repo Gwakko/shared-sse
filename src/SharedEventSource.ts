@@ -197,6 +197,11 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
     this.workerPort = this.setupWorker(channel);
     this.coordinator = this.createCoordinator(channel);
     this.vis = options.pageVisibility ?? defaultVisibility();
+    if (options.initial) {
+      for (const [event, data] of Object.entries(options.initial)) {
+        if (!event.startsWith('$')) this.remember(event, data, { event, id: undefined, lastEventId: undefined, initial: true });
+      }
+    }
     this.pauseMs = options.pauseWhenHidden !== undefined && this.vis ? Math.max(0, options.pauseWhenHidden) : undefined;
 
     // A leader is healthy while its connection is making progress. Crucially,
