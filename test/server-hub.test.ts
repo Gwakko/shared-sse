@@ -121,3 +121,32 @@ describe('server hub (@gwakko/shared-sse/server)', () => {
     expect(hub.size).toBe(0);
   });
 });
+
+describe('server hub — targeted events (tag / to)', () => {
+  it('delivers to the matching tag only, also on replay; untargeted events reach everyone', async () => {
+    hub = createSseHub({ keepAliveMs: 50 });
+    server = createServer((req, res) => {
+      const u = new URL(req.url!, 'http://x');
+      hub.handle(req, res, { tag: u.searchParams.get('user') });
+    });
+    server.on('connection', (s) => {
+      sockets.add(s);
+      s.on('close', () => sockets.delete(s));
+    });
+    await new Promise<void>((r) => server!.listen(0, '127.0.0.1', r));
+    const url = `http://127.0.0.1:${(server!.address() as AddressInfo).port}/stream`;
+    const alice = client(`${url}?user=alice`);
+    const bob = client(`${url}?user=bob`);
+    await until(() => expect(hub.size).toBe(2));
+    hub.publish('n', 'for alice', { to: 'alice' });
+    hub.publish('n', 'for both', { to: ['alice', 'bob'] });
+    hub.publish('n', 'admins', { to: (t) => t === 'carol' });
+    hub.publish('n', 'throws', { to: () => { throw new Error('x'); } });
+    hub.publish('n', 'everyone');
+    await until(() => expect(alice.got.map((m) => JSON.parse(m.data))).toEqual(['for alice', 'for both', 'everyone']));
+    await until(() => expect(bob.got.map((m) => JSON.parse(m.data))).toEqual(['for both', 'everyone']));
+
+    const bobAgain = client(`${url}?user=bob`, { lastEventId: '0' }); // replay honours the audience too
+    await until(() => expect(bobAgain.got.map((m) => JSON.parse(m.data))).toEqual(['for both', 'everyone']));
+  });
+});

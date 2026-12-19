@@ -50,6 +50,19 @@ export interface SseHubOptions {
 export interface HandleOptions {
   /** Use these topics instead of `?topics=` from the URL (`null` = everything). */
   topics?: Iterable<string> | null;
+  /**
+   * Who this stream belongs to (a user id, a tenant, a role…), matched against `publish(…, { to })`.
+   * Set it from your authenticated session, never from the request.
+   */
+  tag?: unknown;
+}
+
+export interface PublishOptions {
+  /**
+   * Deliver only to streams whose `tag` equals this value, is in this array, or satisfies this
+   * predicate. Applies to live delivery AND to replay. Omit to send to everyone.
+   */
+  to?: unknown | unknown[] | ((tag: unknown) => boolean);
 }
 
 const EVENT_NAME = /^[A-Za-z0-9._:-]{1,64}$/; // never let clients (or data) inject raw text into `event:`
@@ -58,12 +71,13 @@ const LAST_ID = /^\d{1,15}$/;
 interface Client {
   res: HubResponse;
   topics: Set<string> | null;
+  tag: unknown;
   keepAlive: ReturnType<typeof setInterval> | null;
 }
 
 export interface SseHub {
   /** Number the event, buffer it, send it to every matching stream. Returns the id. Throws on an invalid event name. */
-  publish(event: string, data?: unknown): number;
+  publish(event: string, data?: unknown, options?: PublishOptions): number;
   /**
    * Answer a `GET` stream request. Replies 400 (bad topics) / 503 (busy) itself; returns `true` when
    * the stream was opened. Authenticate BEFORE calling this.
@@ -77,6 +91,22 @@ export interface SseHub {
   close(): void;
 }
 
+/** `to` option → predicate (or `undefined` = everyone). */
+function audience(to: PublishOptions['to']): ((tag: unknown) => boolean) | undefined {
+  if (to === undefined) return undefined;
+  if (typeof to === 'function') {
+    return (tag) => {
+      try {
+        return !!(to as (tag: unknown) => boolean)(tag);
+      } catch {
+        return false; // a throwing predicate must not break the publish: nobody gets it
+      }
+    };
+  }
+  if (Array.isArray(to)) return (tag) => to.includes(tag);
+  return (tag) => tag === to;
+}
+
 export function createSseHub(options: SseHubOptions = {}): SseHub {
   const bufferSize = Math.max(1, options.bufferSize ?? 1000);
   const keepAliveMs = options.keepAliveMs ?? 15_000;
@@ -85,7 +115,7 @@ export function createSseHub(options: SseHubOptions = {}): SseHub {
   const maxTopics = options.maxTopics ?? 100;
 
   let nextId = 1;
-  const log: { id: number; event: string; block: string }[] = [];
+  const log: { id: number; event: string; block: string; to?: (tag: unknown) => boolean }[] = [];
   const clients = new Set<Client>();
 
   const drop = (c: Client): void => {
@@ -118,14 +148,15 @@ export function createSseHub(options: SseHubOptions = {}): SseHub {
   }
 
   return {
-    publish(event, data = null) {
+    publish(event, data = null, pub = {}) {
       if (!EVENT_NAME.test(event)) throw new Error(`Invalid event name: ${event}`);
       const id = nextId++;
       // JSON.stringify never emits a raw newline, so `data:` cannot be split or injected into.
       const block = `id: ${id}\nevent: ${event}\ndata: ${JSON.stringify(data) ?? 'null'}\n\n`;
-      log.push({ id, event, block });
+      const to = audience(pub.to);
+      log.push({ id, event, block, to });
       if (log.length > bufferSize) log.shift();
-      for (const c of [...clients]) if (!c.topics || c.topics.has(event)) send(c, block);
+      for (const c of [...clients]) if ((!c.topics || c.topics.has(event)) && (!to || to(c.tag))) send(c, block);
       return id;
     },
 
@@ -142,7 +173,7 @@ export function createSseHub(options: SseHubOptions = {}): SseHub {
       });
       req.socket?.setNoDelay?.(true);
       req.socket?.setKeepAlive?.(true, 30_000);
-      const client: Client = { res, topics, keepAlive: null };
+      const client: Client = { res, topics, tag: opts.tag, keepAlive: null };
       res.write(`retry: ${retryMs}\n\n`);
 
       // Replay. Single-threaded: snapshot + subscribe below is atomic, nothing slips between them.
@@ -154,7 +185,7 @@ export function createSseHub(options: SseHubOptions = {}): SseHub {
           // Restarted (ids reset) or older than the buffer: no faithful replay is possible.
           res.write(`event: resync\ndata: {"reason":"${last >= nextId ? 'restart' : 'gap'}"}\n\n`);
         } else {
-          for (const e of log) if (e.id > last && (!topics || topics.has(e.event))) res.write(e.block);
+          for (const e of log) if (e.id > last && (!topics || topics.has(e.event)) && (!e.to || e.to(client.tag))) res.write(e.block);
         }
       }
 

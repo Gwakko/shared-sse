@@ -346,7 +346,9 @@ hub.publish('order.created', { id: 1 });       // → id 1, to every matching st
 process.on('SIGTERM', () => hub.close());      // clients reconnect and resume by id
 ```
 
-It numbers events, keeps a ring buffer, replays after `Last-Event-ID`, sends `resync` when the gap cannot be replayed (server restart or buffer overflow), filters by `?topics=` (absent = all, empty = none, invalid = 400), sends `retry:` and keep-alive comments, sets the proxy-safe headers, caps clients (503 + `Retry-After`) and drops clients that cannot keep up. It does **not** do authentication, CORS or routing: do those before `handle()`. `publish()` throws on an event name that is not `[A-Za-z0-9._:-]{1,64}`. One process = one hub: with several instances you need a shared log (see the [PHP server](#php-server) for a SQLite-backed one).
+It numbers events, keeps a ring buffer, replays after `Last-Event-ID`, sends `resync` when the gap cannot be replayed (server restart or buffer overflow), filters by `?topics=` (absent = all, empty = none, invalid = 400), sends `retry:` and keep-alive comments, sets the proxy-safe headers, caps clients (503 + `Retry-After`) and drops clients that cannot keep up. **Per-user events:** give each stream a `tag` from your authenticated session (`hub.handle(req, res, { tag: user.id })`) and target events with `hub.publish('notice', data, { to: 'u42' })`; `to` is a value, an array of values or a predicate `(tag) => boolean`. It is enforced for live delivery and for replay. Streams then see non-consecutive ids, so do not combine this with the client's `onGap`.
+
+It does **not** do authentication, CORS or routing: do those before `handle()`. `publish()` throws on an event name that is not `[A-Za-z0-9._:-]{1,64}`. One process = one hub: with several instances you need a shared log (see the [PHP server](#php-server) for a SQLite-backed one).
 
 ## Server checklist
 
