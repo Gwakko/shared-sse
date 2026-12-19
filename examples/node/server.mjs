@@ -17,6 +17,7 @@ const MAX_CLIENTS = Number(env.MAX_CLIENTS ?? 1000);
 const BUFFER_SIZE = Number(env.BUFFER_SIZE ?? 1000);
 const RETRY_MS = Number(env.RETRY_MS ?? 3000);
 const MAX_BODY = 64 * 1024;
+const BODY_TIMEOUT_MS = Number(process.env.BODY_TIMEOUT_MS ?? 5000); // slow-drip POST bodies
 const EVENT_NAME = /^[A-Za-z0-9._:-]{1,64}$/; // never let clients inject raw text into `event:`
 
 // ─── event log (ring buffer) ───────────────────────────────────────────────
@@ -81,7 +82,10 @@ function readBody(req) {
       if (size > MAX_BODY * 16) return void req.destroy(); // hostile: stop reading altogether
       if (!tooLarge) chunks.push(c); // otherwise drain and discard, so the 413 reaches the client intact
     });
-    req.on('end', () =>
+    // A request must finish its body quickly (requestTimeout is off for the long-lived stream).
+    const timer = setTimeout(() => reject(Object.assign(new Error('body timeout'), { status: 408 })), BODY_TIMEOUT_MS);
+    req.on('close', () => clearTimeout(timer));
+    req.on('end', () => clearTimeout(timer) ||
       tooLarge ? reject(Object.assign(new Error('too large'), { status: 413 })) : resolve(Buffer.concat(chunks).toString('utf8')),
     );
     req.on('error', reject);
@@ -134,7 +138,7 @@ async function publishRoute(req, res) {
   try {
     body = JSON.parse(await readBody(req));
   } catch (e) {
-    return json(res, e.status ?? 400, { error: e.status === 413 ? 'payload too large' : 'invalid json' });
+    return json(res, e.status ?? 400, { error: e.status === 413 ? 'payload too large' : e.status === 408 ? 'request timeout' : 'invalid json' }, e.status === 408 ? { Connection: 'close' } : {});
   }
   if (typeof body?.event !== 'string' || !EVENT_NAME.test(body.event)) {
     return json(res, 422, { error: 'event must match ' + EVENT_NAME });
@@ -158,7 +162,7 @@ const server = createServer(async (req, res) => {
   }
 });
 server.headersTimeout = 10_000; // slowloris on the request line/headers
-server.requestTimeout = 0; // streams are long-lived; bodies are size-capped instead
+server.requestTimeout = 0; // streams are long-lived; POST bodies have their own deadline (readBody)
 
 const ticker = TICK_MS > 0 ? setInterval((n => () => publish('tick', { n: ++n, t: Date.now() }))(0), TICK_MS) : null;
 
