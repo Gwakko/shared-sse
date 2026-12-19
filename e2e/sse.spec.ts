@@ -56,6 +56,35 @@ for (const election of ['locks', 'broadcast']) {
   });
 }
 
+for (const election of ['locks', 'broadcast']) {
+  test(`pause() holds the stream for every tab, even across a leader change (${election}); resume() replays what was missed`, async ({ browser }) => {
+    const ctx = await browser.newContext();
+    const tabs = [await openTab(ctx, { election }), await openTab(ctx, { election }), await openTab(ctx, { election })];
+    for (const t of tabs) await connected(t);
+    const first = await publish('p');
+    for (const t of tabs) await expect.poll(() => events(t, ['p'])).toEqual([`p:${first}`]);
+
+    const roles = await Promise.all(tabs.map(role));
+    const follower = tabs[roles.indexOf('follower')]!;
+    await follower.evaluate(() => (window as any).sse.pause());
+    await expect.poll(clients).toBe(0);
+    const missed = await publish('p');
+    await new Promise((r) => setTimeout(r, 500));
+    for (const t of tabs) expect(await events(t, ['p'])).toEqual([`p:${first}`]);
+
+    const leader = tabs[roles.indexOf('leader')]!;
+    await leader.close(); // the new leader must not open the stream while on hold
+    await new Promise((r) => setTimeout(r, 1500));
+    expect(await clients()).toBe(0);
+
+    const rest = tabs.filter((t) => t !== leader);
+    await rest[0]!.evaluate(() => (window as any).sse.resume());
+    for (const t of rest) await expect.poll(() => events(t, ['p']), { timeout: 15_000 }).toEqual([`p:${first}`, `p:${missed}`]);
+    await expect.poll(clients).toBe(1);
+    await ctx.close();
+  });
+}
+
 test('reload keeps sessionStorage: the replay covers exactly what was missed', async ({ browser }) => {
   const ctx = await browser.newContext();
   const page = await openTab(ctx, { storage: 'session' });
