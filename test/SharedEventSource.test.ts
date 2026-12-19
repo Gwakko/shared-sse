@@ -646,6 +646,128 @@ describe('SharedEventSource — proactive token refresh', () => {
   });
 });
 
+const open2: SharedEventSource<any>[] = [];
+afterEach(() => { while (open2.length) open2.pop()![Symbol.dispose](); });
+
+describe('SharedEventSource — topics (server-side filtering)', () => {
+  const topicsOf = (f: { calls: { url: string }[] }, i: number) => new URL(f.calls[i]!.url).searchParams.get('topics');
+  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+  it('without the topics option the URL is untouched (everything is streamed)', async () => {
+    const f = scriptedFetch([sseResponse()]);
+    const { sse } = tab(f);
+    await sse.connect();
+    await until(() => expect(f.calls).toHaveLength(1));
+    expect(new URL(f.calls[0]!.url).searchParams.has('topics')).toBe(false);
+  });
+
+  it('sends the sorted union as ?topics= and keeps existing query parameters', async () => {
+    const f = scriptedFetch([sseResponse()]);
+    const sse = new SharedEventSource(`${URL_}?room=7`, { fetch: f.fn, channelName: 'tp-1', election: 'broadcast', electionTimeout: 30, topics: ['b', 'a'] });
+    open2.push(sse);
+    await sse.connect();
+    await until(() => expect(f.calls).toHaveLength(1));
+    const u = new URL(f.calls[0]!.url);
+    expect(u.searchParams.get('topics')).toBe('a,b');
+    expect(u.searchParams.get('room')).toBe('7');
+    expect(sse.topics.sort()).toEqual(['a', 'b']);
+  });
+
+  it('a follower subscribing to a NEW topic makes the leader reopen the stream with the union, resuming by id', async () => {
+    const s1 = sseResponse();
+    const f = scriptedFetch([s1, sseResponse()]);
+    const ch = 'tp-2';
+    const a = tab(f, { topics: ['x'] }, ch).sse;
+    await a.connect();
+    const b = tab(f, { topics: [] }, ch).sse;
+    await b.connect();
+    await until(() => expect(a.connected).toBe(true));
+    expect(topicsOf(f, 0)).toBe('x');
+    s1.push('event: x\nid: 5\ndata: 1\n\n');
+    await until(() => expect(a.lastEventId).toBe('5'));
+
+    b.subscribe('y');
+    await until(() => expect(f.calls).toHaveLength(2));
+    expect(topicsOf(f, 1)).toBe('x,y');
+    expect(f.calls[1]!.headers.get('last-event-id')).toBe('5');
+  });
+
+  it('a topic the stream already carries does not reconnect; unsubscribe never reconnects but narrows the next request', async () => {
+    const s1 = sseResponse();
+    const f = scriptedFetch([s1, sseResponse()]);
+    const ch = 'tp-3';
+    const a = tab(f, { topics: ['x', 'y'] }, ch).sse;
+    await a.connect();
+    const b = tab(f, { topics: [] }, ch).sse;
+    await b.connect();
+    await until(() => expect(a.connected).toBe(true));
+    b.subscribe('x'); // already covered
+    await wait(150);
+    expect(f.calls).toHaveLength(1);
+    a.unsubscribe('y');
+    b.unsubscribe('x');
+    await wait(150);
+    expect(f.calls).toHaveLength(1); // narrowing waits
+    a.subscribe('x'); // own change, still covered by the open stream → nothing
+    await wait(100);
+    expect(f.calls).toHaveLength(1);
+    s1.close(); // an ordinary reconnect now carries the narrower union
+    await until(() => expect(f.calls).toHaveLength(2));
+    expect(topicsOf(f, 1)).toBe('x');
+  });
+
+  it('a new leader learns the other tabs\' topics BEFORE its first request', async () => {
+    const s1 = sseResponse();
+    const f = scriptedFetch([s1, sseResponse()]);
+    const ch = 'tp-4';
+    const a = tab(f, { topics: ['x'] }, ch).sse;
+    await a.connect();
+    const b = tab(f, { topics: ['y'] }, ch).sse;
+    await b.connect();
+    const c = tab(f, { topics: ['z'] }, ch).sse;
+    await c.connect();
+    await until(() => expect(a.connected).toBe(true));
+    await until(() => expect(topicsOf(f, f.calls.length - 1)).toBe('x,y,z'));
+    const before = f.calls.length;
+    a.disconnect(); // x leaves with the old leader
+    await until(() => expect(f.calls.length).toBe(before + 1));
+    await wait(200);
+    expect(f.calls.length).toBe(before + 1); // ONE request, no follow-up reconnect
+    expect(topicsOf(f, before)).toBe('y,z');
+  });
+
+  it('validates names; an enabled-but-empty set sends an empty ?topics=', async () => {
+    const f = scriptedFetch([sseResponse()]);
+    const { sse } = tab(f, { topics: [] });
+    expect(() => sse.subscribe('bad name')).toThrow();
+    expect(() => sse.subscribe('a\nb')).toThrow();
+    expect(() => sse.subscribe('')).toThrow();
+    expect(() => sse.subscribe('x'.repeat(65))).toThrow();
+    expect(sse.topics).toEqual([]);
+    await sse.connect();
+    await until(() => expect(f.calls).toHaveLength(1));
+    expect(topicsOf(f, 0)).toBe('');
+    expect(() => new SharedEventSource(URL_, { fetch: f.fn, topics: ['ok', 'no good'] })).toThrow();
+  });
+
+  it('a tab that leaves is dropped from the union at the next reconnect', async () => {
+    const s1 = sseResponse();
+    const f = scriptedFetch([s1, sseResponse()]);
+    const ch = 'tp-6';
+    const a = tab(f, { topics: ['x'] }, ch).sse;
+    await a.connect();
+    const b = tab(f, { topics: ['y'] }, ch).sse;
+    await b.connect();
+    await until(() => expect(topicsOf(f, f.calls.length - 1)).toBe('x,y'));
+    b.disconnect();
+    await wait(100);
+    const n = f.calls.length;
+    s1.close();
+    await until(() => expect(f.calls.length).toBe(n + 1));
+    expect(topicsOf(f, n)).toBe('x');
+  });
+});
+
 describe('SharedEventSource — auth', () => {
   it('sends the token as an Authorization header, never in the URL', async () => {
     const { sse, f } = tab([sseResponse()], { auth: () => 'tok123' });

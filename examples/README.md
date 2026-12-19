@@ -13,6 +13,7 @@ works with `@gwakko/shared-sse` and with each other's tests.
 
 | | |
 |---|---|
+| `GET /stream?topics=a,b` | optional filter by event name: absent → all events, present → only those (live **and** replay), empty → none, invalid names or > 100 → `400` |
 | `GET /stream` | `Authorization: Bearer <token>` → `text/event-stream`. 401 + `WWW-Authenticate` without it, 503 + `Retry-After` when full |
 | `POST /publish` | JSON `{"event": "name", "data": any}` → `201 {"id": N}`. Event name must match `[A-Za-z0-9._:-]{1,64}` (else 422), body ≤ 64 KB (else 413) |
 | `GET /health` | `{ok, clients}` (no auth) |

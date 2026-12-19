@@ -120,6 +120,10 @@ function stream(): never
     // Close cleanly after a while: frees the worker and lets load balancers
     // rebalance. The client reconnects and resumes from Last-Event-ID.
     $deadline = time() + (int) cfg('MAX_LIFETIME', '300');
+    $topics = parse_topics();
+    if ($topics === false) {
+        json_response(400, ['error' => 'invalid topics']);
+    }
 
     $pdo = db();
 
@@ -193,6 +197,10 @@ function stream(): never
             // Defense in depth: re-check what comes out of the DB (a poisoned row must not inject lines).
             if (!preg_match(EVENT_NAME, (string) $r['event'])) {
                 $cursor = (int) $r['id'];
+                continue;
+            }
+            if ($topics !== null && !in_array($r['event'], $topics, true)) {
+                $cursor = (int) $r['id']; // not subscribed: skip, but keep moving
                 continue;
             }
             if (!$emit("id: {$r['id']}\nevent: {$r['event']}\ndata: {$r['data']}\n\n")) {

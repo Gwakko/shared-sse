@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+- **Topics:** server-side filtering by event name — option `topics`, `subscribe()` / `unsubscribe()`; the leader requests the union of all tabs (`?topics=a,b`). Reference servers (Node, Go, PHP) and the contract test support it.
+
 ## 0.2.0
 - **Proactive token refresh:** option `tokenRefresh` (`leadTime`, `expiresAt`, `minInterval`); the leader reconnects with a fresh token before the JWT expires instead of waiting for a 401.
 - **Metrics:** `sse.metrics` snapshot (counters + fan-out latency) and `onMetric` push hook.

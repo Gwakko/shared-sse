@@ -125,6 +125,14 @@ export interface SharedEventSourceOptions<TEvents extends EventMap = EventMap>
   /** Default `Bearer`. */
   authScheme?: string;
   /**
+   * Server-side filtering: the event names (topics) this tab wants. The leader asks the
+   * server for the UNION over all tabs (`?topics=a,b`), so a stream carries only what some tab
+   * handles. Omit to receive everything. See `subscribe()` / `unsubscribe()`.
+   */
+  topics?: string[];
+  /** Query parameter used to send the topics (default `'topics'`). */
+  topicsParam?: string;
+  /**
    * Refresh the token BEFORE it expires instead of waiting for a 401 (leader tab only).
    * Needs `auth`. The expiry is read from the token (JWT `exp`) or from `expiresAt`;
    * shortly before it the stream is reconnected with `auth({ refresh: true })` and resumes

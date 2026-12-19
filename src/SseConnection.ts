@@ -68,7 +68,7 @@ export class SseConnection implements Disposable {
   };
 
   constructor(
-    private readonly url: string,
+    private readonly url: string | (() => string),
     private readonly options: SseConnectionOptions = {},
   ) {
     this.log = options.logger ?? NOOP_LOGGER;
@@ -293,7 +293,7 @@ export class SseConnection implements Disposable {
 
       let res: Response;
       try {
-        res = await doFetch(this.url, {
+        res = await doFetch(typeof this.url === 'function' ? this.url() : this.url, {
           method: this.opts.method,
           headers,
           body: this.options.body ?? undefined,

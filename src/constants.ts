@@ -37,6 +37,10 @@ export const BUS = {
   VISIBILITY: 'sse:visibility',
   /** Leader asks "is any tab visible?" before pausing. */
   VIS_QUERY: 'sse:vis-query',
+  /** A tab announces the topics it wants (`null` = it left). */
+  TOPICS: 'sse:topics',
+  /** A new leader asks every tab for its topics before opening the stream. */
+  TOPICS_QUERY: 'sse:topics-query',
 } as const;
 
 /** Reply topic for a visibility query keyed by replyId. */

@@ -29,6 +29,7 @@ The leader owns the stream. If it closes or dies, another tab takes over and **r
 - [Server checklist](#server-checklist)
 - [Metrics](#metrics)
 - [Leader election: Web Locks vs BroadcastChannel](#leader-election-web-locks-vs-broadcastchannel)
+- [Topics (server-side filtering)](#topics-server-side-filtering)
 - [Proactive token refresh](#proactive-token-refresh)
 - [Pausing in the background](#pausing-in-the-background)
 - [Notes & limits](#notes--limits)
@@ -36,6 +37,7 @@ The leader owns the stream. If it closes or dies, another tab takes over and **r
   - [Reserved event names](#reserved-event-names)
 - [Development](#development)
 - [Ideas for further hardening (not implemented)](#ideas-for-further-hardening-not-implemented)
+
 
 
 
@@ -83,6 +85,7 @@ const sse = new SharedEventSource<Events>(url, options);
 | `stream(event, signal?)` | async iterator over an event; bounded queue, ends on `signal` abort or `dispose` |
 | `onConnect` · `onDisconnect` · `onReconnecting` · `onReconnectFailed(err?)` · `onError(err)` · `onStateChange(state)` | lifecycle hooks, fired in **every** tab |
 | `onLeaderChange(isLeader)` · `onActive` · `onInactive` · `onAuthChange(authenticated)` | role / activity / auth hooks |
+| `subscribe(...names)` / `unsubscribe(...names)` · `topics` | server-side filtering by event name, see [Topics](#topics-server-side-filtering) |
 | `reconnect()` | retry now and reset the retry budget; safe from any tab |
 | `authenticate(token)` / `deauthenticate()` | change credentials at runtime across all tabs; logout closes the stream |
 | `sync(key, value)` · `getSync(key)` · `onSync(key, fn)` | tiny cross-tab key/value state, no server round-trip |
@@ -99,6 +102,7 @@ Errors are `SseError` with `code` (`http`, `auth`, `content-type`, `network`, `t
 | Option | Default | |
 |---|---|---|
 | `auth(ctx)` / `authScheme` | – / `Bearer` | token provider; `ctx.refresh` is `true` after a 401/403 |
+| `topics` / `topicsParam` | – / `topics` | ask the server for only these event names, see [Topics](#topics-server-side-filtering) |
 | `tokenRefresh` | – | refresh the token **before** it expires, see [Proactive token refresh](#proactive-token-refresh) |
 | `headers` | – | static or `({refresh}) => HeadersInit` |
 | `credentials` | `same-origin` | `include` for cross-origin cookies needs `allowInsecure` |
@@ -284,6 +288,23 @@ Every tab counts what it saw, so sum or sample from the leader tab if you need o
 | Frozen tab still holding the lock | `verifyLeader()` pings, then **steals** the lock when the tab becomes visible | heartbeat timeout |
 | bfcache | Chrome may refuse bfcache for a page that holds a lock; the leader releases on `pagehide`. Use `election: 'broadcast'` if bfcache matters more | leader abdicates on `pagehide` |
 
+## Topics (server-side filtering)
+
+By default the server sends every event and each tab picks what it handles. When a stream carries a lot you do not need, ask the server to send only the event names some tab wants:
+
+```ts
+const sse = new SharedEventSource('/api/stream', { topics: ['order.created'] });
+sse.subscribe('chat.message');     // later, e.g. when a chat panel opens
+sse.unsubscribe('chat.message');
+```
+
+- A **topic is an event name** (`1–64` chars of `A–Z a–z 0–9 . _ : -`); nothing else changes in your handlers.
+- The leader asks for the **union over all tabs**: `GET /stream?topics=chat.message,order.created` (parameter name: `topicsParam`). A new leader first collects the other tabs' topics (≈60 ms), so its first request is already complete.
+- **Growing** the union (a tab subscribes to something new) reopens the stream once, resuming from `Last-Event-ID`; the server replays the newly wanted events newer than the group cursor. **Shrinking** (unsubscribe, tab closed) is applied at the next reconnect, so it never costs a reconnect on its own. A tab that crashes without saying goodbye can only over-subscribe until the next leader change.
+- Off unless you pass `topics` (even `[]`) or call `subscribe()`; then the parameter is always sent, and an **empty** set means "no events". The default (no option) leaves the URL untouched and streams everything.
+- **Server contract:** `topics` absent → everything; present → only those event names, live and in the replay after `Last-Event-ID`; empty → nothing; invalid names or more than 100 → `400`. The three reference servers implement it and `examples/smoke.mjs` checks it.
+- Caveat: ids are global, so a topic that is quiet for longer than the server's replay buffer can look like a gap and trigger `resync`.
+
 ## Proactive token refresh
 
 By default a token is renewed reactively: the server answers `401`, the library calls `auth({ refresh: true })` once and retries. With short-lived tokens that means a dropped stream and a failed request on every expiry. Opt in to renew it ahead of time:
@@ -347,4 +368,4 @@ See [`CHANGELOG.md`](CHANGELOG.md) for release notes.
 
 ## Ideas for further hardening (not implemented)
 
-SharedWorker transport, server-side topic subscriptions, real-browser e2e tests (Playwright).
+SharedWorker transport, real-browser e2e tests (Playwright).

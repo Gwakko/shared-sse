@@ -44,6 +44,33 @@ function db(): PDO
 }
 
 /** @return int the new event id */
+/**
+ * `?topics=a,b` → list of event names; absent → null (everything); present but empty → [] (nothing).
+ * Returns false when invalid (caller answers 400).
+ *
+ * @return list<string>|null|false
+ */
+function parse_topics(): array|null|false
+{
+    if (!isset($_GET['topics'])) {
+        return null;
+    }
+    $raw = $_GET['topics'];
+    if (!is_string($raw)) {
+        return false;
+    }
+    $names = $raw === '' ? [] : explode(',', $raw);
+    if (count($names) > 100) {
+        return false;
+    }
+    foreach ($names as $n) {
+        if (!preg_match(EVENT_NAME, $n)) {
+            return false;
+        }
+    }
+    return $names;
+}
+
 function publish(string $event, mixed $data): int
 {
     // json_encode escapes newlines, so `data:` can never be split / forged.

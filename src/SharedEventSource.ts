@@ -25,6 +25,18 @@ import type {
   Unsubscribe,
 } from './types';
 
+const TOPIC_RE = /^[A-Za-z0-9._:-]{1,64}$/;
+const MAX_TOPICS = 100;
+/** How long a new leader waits for the other tabs' topics before its first request. */
+const TOPICS_QUERY_WINDOW_MS = 60;
+
+function validTopic(t: string): string {
+  if (typeof t !== 'string' || !TOPIC_RE.test(t)) {
+    throw new SseError('protocol', `Invalid topic ${JSON.stringify(String(t).slice(0, 20))}: use 1–64 chars of A–Z a–z 0–9 . _ : -`);
+  }
+  return t;
+}
+
 const NOOP_LOGGER: Logger = { debug() {}, info() {}, warn() {}, error() {} };
 
 interface WireMessage {
@@ -71,6 +83,11 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
   private readonly vis: PageVisibility | null;
   private readonly store: StateStore | null;
   private readonly pauseMs: number | undefined;
+  private readonly ownTopics = new Set<string>();
+  private readonly remoteTopics = new Map<string, Set<string>>();
+  private topicsEnabled = false;
+  private activeTopics = new Set<string>();
+  private topicsStartTimer: ReturnType<typeof setTimeout> | null = null;
   private tokenTimer: ReturnType<typeof setTimeout> | null = null;
   private forceRefresh = false;
   private lastScheduledToken: string | undefined;
@@ -105,6 +122,10 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
     this.url = resolveSafeUrl(url, { credentials: options.credentials, allowInsecure: options.allowInsecure });
     this.log = options.debug ? (options.logger ?? console) : NOOP_LOGGER;
     this._metrics = new Metrics(options.onMetric);
+    if (options.topics !== undefined) {
+      this.topicsEnabled = true;
+      for (const t of options.topics) this.ownTopics.add(validTopic(t));
+    }
     this.seen = new RecentIds(options.dedupeWindow ?? SSE_DEFAULTS.DEDUPE_WINDOW);
     this.lastAuth = !!options.auth;
     this.store = options.storage ? new StateStore(options.storage, this.url, options.persist, this.log) : null;
@@ -137,6 +158,10 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
       ),
       this.bus.subscribe<void>(BUS.RECONNECT, () => {
         if (this.coordinator.isLeader) this.reconnectConn();
+      }),
+      this.bus.subscribe<{ from?: string; topics?: unknown }>(BUS.TOPICS, (m) => this.onTopicsAnnounce(m)),
+      this.bus.subscribe<void>(BUS.TOPICS_QUERY, () => {
+        if (this.topicsEnabled) this.announceTopics();
       }),
       this.bus.subscribe<{ visible: boolean }>(BUS.VISIBILITY, (m) => this.onVisibilityAnnounce(!!m?.visible)),
       this.bus.subscribe<{ replyId: string }>(BUS.VIS_QUERY, (q) => {
@@ -229,6 +254,7 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
     await this.restore(); // BEFORE the election, so a new leader's first request already resumes
     if (this.disposed) return;
     this.bus.publish(BUS.HELLO, { from: this.tabId });
+    if (this.topicsEnabled) this.announceTopics();
     this.announceVisibility();
     await this.coordinator.elect();
   }
@@ -412,7 +438,7 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
     if (this.disposed || this.runtimeToken === null) return; // deauthenticated: stay idle
     this.teardownConnection();
 
-    const conn = new SseConnection(this.url, {
+    const conn = new SseConnection(() => this.streamUrl(), {
       method: this.options.method,
       body: this.options.body,
       credentials: this.options.credentials,
@@ -438,8 +464,88 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
       conn.onError((e) => this.bus.broadcast(BUS.LIFECYCLE, { type: 'error', error: e.toJSON() })),
     );
     this.pausing = false;
+    if (this.topicsEnabled) {
+      // Learn what the other tabs want BEFORE opening the stream, so the first request already
+      // carries the union (a later reconnect would skip events of topics nobody asked for yet).
+      this.remoteTopics.clear();
+      this.bus.publish(BUS.TOPICS_QUERY, undefined);
+      this.topicsStartTimer = setTimeout(() => {
+        this.topicsStartTimer = null;
+        if (this.disposed || this.conn !== conn) return;
+        conn.start();
+        this.schedulePause();
+      }, TOPICS_QUERY_WINDOW_MS);
+      return;
+    }
     conn.start();
     this.schedulePause();
+  }
+
+  // ─── topics (server-side filtering) ────────────────────────────────────────
+
+  /** Ask the server for these event names too (union over all tabs). Replays what the group missed. */
+  subscribe(...topics: string[]): void {
+    for (const t of topics) validTopic(t);
+    if (new Set([...this.ownTopics, ...topics]).size > MAX_TOPICS) throw new SseError('protocol', `At most ${MAX_TOPICS} topics`);
+    for (const t of topics) this.ownTopics.add(t);
+    this.topicsEnabled = true;
+    this.onTopicsChanged();
+  }
+
+  /** Stop wanting these event names; the stream narrows at its next (re)connect. */
+  unsubscribe(...topics: string[]): void {
+    for (const t of topics) this.ownTopics.delete(t);
+    this.onTopicsChanged();
+  }
+
+  /** The topics THIS tab asked for (empty when filtering is off). */
+  get topics(): string[] {
+    return [...this.ownTopics];
+  }
+
+  private announceTopics(): void {
+    this.bus.publish(BUS.TOPICS, { from: this.tabId, topics: [...this.ownTopics] });
+  }
+
+  private onTopicsChanged(): void {
+    if (this.disposed) return;
+    this.announceTopics();
+    if (this.coordinator.isLeader) this.syncTopics();
+  }
+
+  private onTopicsAnnounce(m: { from?: string; topics?: unknown }): void {
+    if (typeof m?.from !== 'string' || m.from === this.tabId) return;
+    if (m.topics === null) this.remoteTopics.delete(m.from);
+    else if (Array.isArray(m.topics) && m.topics.length <= MAX_TOPICS && m.topics.every((t) => typeof t === 'string' && TOPIC_RE.test(t))) {
+      this.remoteTopics.set(m.from, new Set(m.topics as string[]));
+    } else return;
+    if (this.coordinator.isLeader) this.syncTopics();
+  }
+
+  private unionTopics(): string[] {
+    const all = new Set(this.ownTopics);
+    for (const set of this.remoteTopics.values()) for (const t of set) all.add(t);
+    return [...all].sort();
+  }
+
+  /** Leader: reopen the stream only when it must grow (shrinking waits for the next reconnect). */
+  private syncTopics(): void {
+    if (!this.conn || this.topicsStartTimer) return; // not started yet: its first request will carry the union
+    if (!this.unionTopics().some((t) => !this.activeTopics.has(t))) return;
+    const st = this.conn.state;
+    if (st === 'paused' || st === 'closed' || st === 'idle') return; // the next start asks for the union
+    this.log.debug('[SharedSSE] topics grew — reconnecting with', this.unionTopics());
+    this.reconnectConn();
+  }
+
+  /** The request URL: the endpoint plus the current union of topics (when filtering is on). */
+  private streamUrl(): string {
+    if (!this.topicsEnabled) return this.url;
+    const topics = this.unionTopics();
+    this.activeTopics = new Set(topics);
+    const u = new URL(this.url);
+    u.searchParams.set(this.options.topicsParam ?? 'topics', topics.join(','));
+    return u.toString();
   }
 
   private loseLeadership(): void {
@@ -447,6 +553,8 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
   }
 
   private teardownConnection(): void {
+    if (this.topicsStartTimer) clearTimeout(this.topicsStartTimer);
+    this.topicsStartTimer = null;
     this.cancelTokenTimer();
     this.cancelPauseTimer();
     this.pausing = false;
@@ -771,6 +879,7 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
     if (this.disposed) return;
     // Tell the leader this tab no longer counts as "visible".
     if (this.vis) this.bus.publish(BUS.VISIBILITY, { visible: false });
+    if (this.topicsEnabled) this.bus.publish(BUS.TOPICS, { from: this.tabId, topics: null });
     this.store?.dispose();
     this.disposed = true;
     this.dom.abort();

@@ -153,6 +153,47 @@ await until(() => nl.length >= 1);
 ok(nl.length === 1 && JSON.parse(nl[0].data).text === 'line1\nline2\r\ndata: forged', 'newlines in payload cannot forge SSE fields');
 c3[Symbol.dispose]();
 
+// 6b ── topics (server-side filtering)
+console.log('topics');
+const tg = [];
+const ct = new SseConnection(`${base}/stream?topics=${encodeURIComponent('ta,tb')}`, { headers: auth, reconnect: false });
+ct.onMessage((m) => tg.push(m.event));
+ct.start();
+await until(() => ct.state === 'connected');
+const firstTopicId = (await (await publish('tc', 0)).json()).id; // not subscribed
+await publish('ta', 1);
+await publish('tx', 2); // not subscribed
+await publish('tb', 3);
+await until(() => tg.length >= 2);
+await sleep(150);
+ok(JSON.stringify(tg) === '["ta","tb"]', 'live events are filtered to the requested topics', tg.join(','));
+ct[Symbol.dispose]();
+
+const tr = [];
+const cr = new SseConnection(`${base}/stream?topics=tb`, { headers: auth, lastEventId: String(firstTopicId), reconnect: false });
+cr.onMessage((m) => tr.push(m.event));
+cr.start();
+await until(() => cr.state === 'connected');
+await sleep(300);
+ok(tr.length === 1 && tr[0] === 'tb', 'replay after Last-Event-ID is filtered too', tr.join(','));
+cr[Symbol.dispose]();
+
+const te = [];
+const ce = new SseConnection(`${base}/stream?topics=`, { headers: auth, reconnect: false });
+ce.onMessage((m) => te.push(m.event));
+ce.start();
+await until(() => ce.state === 'connected');
+await publish('ta', 9);
+await sleep(200);
+ok(te.length === 0, 'present-but-empty topics = no events', te.join(','));
+ce[Symbol.dispose]();
+
+for (const bad of ['a b', 'a,,b', 'x\ny', 'a,' + 'y'.repeat(65), Array.from({ length: 101 }, (_, i) => 't' + i).join(',')]) {
+  r = await fetch(`${base}/stream?topics=${encodeURIComponent(bad)}`, { headers: auth });
+  ok(r.status === 400, `invalid topics ${JSON.stringify(bad.slice(0, 14))} → 400`, r.status);
+  r.body?.cancel();
+}
+
 // 7 ── misc
 console.log('misc');
 r = await fetch(`${base}/health`);

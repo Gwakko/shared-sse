@@ -18,6 +18,7 @@ const BUFFER_SIZE = Number(env.BUFFER_SIZE ?? 1000);
 const RETRY_MS = Number(env.RETRY_MS ?? 3000);
 const MAX_BODY = 64 * 1024;
 const BODY_TIMEOUT_MS = Number(process.env.BODY_TIMEOUT_MS ?? 5000); // slow-drip POST bodies
+const MAX_TOPICS = 100;
 const EVENT_NAME = /^[A-Za-z0-9._:-]{1,64}$/; // never let clients inject raw text into `event:`
 
 // ─── event log (ring buffer) ───────────────────────────────────────────────
@@ -29,9 +30,9 @@ function publish(event, data) {
   const id = nextId++;
   // JSON.stringify never emits raw newlines, so `data:` cannot be split/injected.
   const payload = `id: ${id}\nevent: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
-  log.push({ id, payload });
+  log.push({ id, event, payload });
   if (log.length > BUFFER_SIZE) log.shift();
-  for (const c of clients) write(c, payload);
+  for (const c of clients) if (!c.topics || c.topics.has(event)) write(c, payload);
   return id;
 }
 
@@ -93,8 +94,19 @@ function readBody(req) {
 }
 
 // ─── routes ──────────────────────────────────────────────────────────────────
-function stream(req, res) {
+/** `?topics=a,b` → Set of event names; absent → null (everything); present-but-empty → empty Set (nothing). */
+function parseTopics(url) {
+  if (!url.searchParams.has('topics')) return null;
+  const raw = url.searchParams.get('topics');
+  const names = raw === '' ? [] : raw.split(',');
+  if (names.length > MAX_TOPICS || !names.every((n) => EVENT_NAME.test(n))) return undefined; // → 400
+  return new Set(names);
+}
+
+function stream(req, res, url) {
   if (!authorised(req)) return json(res, 401, { error: 'unauthorized' }, { 'WWW-Authenticate': 'Bearer' });
+  const topics = parseTopics(url);
+  if (topics === undefined) return json(res, 400, { error: 'invalid topics' });
   if (clients.size >= MAX_CLIENTS) return json(res, 503, { error: 'busy' }, { 'Retry-After': '5' });
 
   res.writeHead(200, {
@@ -106,7 +118,7 @@ function stream(req, res) {
   req.socket.setNoDelay(true);
   req.socket.setKeepAlive(true, 30_000);
 
-  const client = { res, keepalive: null };
+  const client = { res, keepalive: null, topics };
   res.write(`retry: ${RETRY_MS}\n\n`);
 
   // Replay. JS is single-threaded, so "snapshot + subscribe" below is atomic:
@@ -120,7 +132,7 @@ function stream(req, res) {
       // we cannot replay faithfully. Tell the app to refetch its state.
       res.write(`event: resync\ndata: {"reason":"${last >= nextId ? 'restart' : 'gap'}"}\n\n`);
     } else {
-      for (const e of log) if (e.id > last) res.write(e.payload);
+      for (const e of log) if (e.id > last && (!topics || topics.has(e.event))) res.write(e.payload);
     }
   }
 
@@ -148,11 +160,12 @@ async function publishRoute(req, res) {
 
 const server = createServer(async (req, res) => {
   try {
-    const { pathname } = new URL(req.url, 'http://x');
+    const url = new URL(req.url, 'http://x');
+    const { pathname } = url;
     cors(req, res);
     if (req.method === 'OPTIONS') return void res.writeHead(204).end();
     if (pathname === '/health') return json(res, 200, { ok: true, clients: clients.size });
-    if (pathname === '/stream' && req.method === 'GET') return stream(req, res);
+    if (pathname === '/stream' && req.method === 'GET') return stream(req, res, url);
     if (pathname === '/publish' && req.method === 'POST') return await publishRoute(req, res);
     json(res, 404, { error: 'not found' });
   } catch (e) {

@@ -63,14 +63,25 @@ const (
 var eventName = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,64}$`)
 var digits = regexp.MustCompile(`^\d{1,15}$`)
 
+const maxTopics = 100
+
+func hasKey(m map[string]struct{}, k string) bool {
+	_, ok := m[k]
+	return ok
+}
+
 // ─── hub ────────────────────────────────────────────────────────────────────
 
 type entry struct {
 	id      uint64
+	event   string
 	payload string // pre-serialised SSE block
 }
 
-type client struct{ ch chan string }
+type client struct {
+	ch     chan string
+	topics map[string]struct{} // nil = everything
+}
 
 type hub struct {
 	mu      sync.Mutex
@@ -94,11 +105,14 @@ func (h *hub) publish(event string, data any) (uint64, error) {
 	id := h.nextID
 	h.nextID++
 	p := fmt.Sprintf("id: %d\nevent: %s\ndata: %s\n\n", id, event, b)
-	h.log = append(h.log, entry{id, p})
+	h.log = append(h.log, entry{id, event, p})
 	if len(h.log) > bufferSize {
 		h.log = h.log[len(h.log)-bufferSize:]
 	}
 	for c := range h.clients {
+		if !c.wants(event) {
+			continue
+		}
 		select {
 		case c.ch <- p:
 		default:
@@ -112,7 +126,37 @@ func (h *hub) publish(event string, data any) (uint64, error) {
 
 // subscribe returns the replay and registers the client under ONE lock, so no
 // event can fall between "replayed" and "live" (the classic SSE race).
-func (h *hub) subscribe(last *uint64) (c *client, replay []string, resync string, ok bool) {
+func (c *client) wants(event string) bool {
+	if c.topics == nil {
+		return true
+	}
+	_, ok := c.topics[event]
+	return ok
+}
+
+// parseTopics: `?topics=a,b` → set; absent → nil (everything); present but empty → empty set (nothing).
+func parseTopics(r *http.Request) (map[string]struct{}, bool) {
+	q := r.URL.Query()
+	if !q.Has("topics") {
+		return nil, true
+	}
+	set := map[string]struct{}{}
+	if raw := q.Get("topics"); raw != "" {
+		names := strings.Split(raw, ",")
+		if len(names) > maxTopics {
+			return nil, false
+		}
+		for _, n := range names {
+			if !eventName.MatchString(n) {
+				return nil, false
+			}
+			set[n] = struct{}{}
+		}
+	}
+	return set, true
+}
+
+func (h *hub) subscribe(last *uint64, topics map[string]struct{}) (c *client, replay []string, resync string, ok bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if len(h.clients) >= maxClients {
@@ -130,13 +174,13 @@ func (h *hub) subscribe(last *uint64) (c *client, replay []string, resync string
 			resync = "gap" // older than our buffer
 		default:
 			for _, e := range h.log {
-				if e.id > *last {
+				if e.id > *last && (topics == nil || hasKey(topics, e.event)) {
 					replay = append(replay, e.payload)
 				}
 			}
 		}
 	}
-	c = &client{ch: make(chan string, clientQueue)}
+	c = &client{ch: make(chan string, clientQueue), topics: topics}
 	h.clients[c] = struct{}{}
 	return c, replay, resync, true
 }
@@ -203,6 +247,11 @@ func (h *hub) stream(w http.ResponseWriter, r *http.Request) {
 		unauthorized(w)
 		return
 	}
+	topics, valid := parseTopics(r)
+	if !valid {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid topics"})
+		return
+	}
 	rc := http.NewResponseController(w)
 
 	var last *uint64
@@ -210,7 +259,7 @@ func (h *hub) stream(w http.ResponseWriter, r *http.Request) {
 		n, _ := strconv.ParseUint(v, 10, 64)
 		last = &n
 	}
-	c, replay, resync, ok := h.subscribe(last)
+	c, replay, resync, ok := h.subscribe(last, topics)
 	if !ok {
 		w.Header().Set("Retry-After", "5")
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "busy"})
