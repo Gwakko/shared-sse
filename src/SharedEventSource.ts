@@ -41,6 +41,7 @@ function validTopic(t: string): string {
 }
 
 /** How long connect() waits for the worker to take over the stream. */
+const MAX_LATEST_EVENTS = 200;
 const WORKER_READY_TIMEOUT_MS = 3000;
 const WORKER_SILENCE_MS = 35_000; // the worker pings every 15 s; ~2 missed pings = it is gone
 
@@ -115,6 +116,7 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
   private historyApplied = false;
   private readonly waiters = new Set<(e: SseError) => void>();
   private readonly cleanups: Unsubscribe[] = [];
+  private readonly latestEvents = new Map<string, { data: unknown; meta: EventMeta }>();
   private readonly dom = new AbortController();
 
   /** Tab side of the SharedWorker transport (null = ordinary leader election). */
@@ -865,8 +867,26 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
     if (!replayed && typeof m.ts === 'number') this._metrics.latency(Date.now() - m.ts);
     this.recordHistory(m);
     const meta: EventMeta = { event: m.event, id: m.id, lastEventId: this._lastEventId, ...(replayed ? { replayed: true } : {}) };
+    this.remember(m.event, m.data, meta);
     this.subs.emit(m.event, m.data, meta);
     this.subs.emit(LIFECYCLE.ANY, m.data, meta);
+  }
+
+  /** The newest event per name (bounded: a server inventing names cannot grow it without limit). */
+  private remember(event: string, data: unknown, meta: EventMeta): void {
+    this.latestEvents.delete(event); // re-insert: Map order = recency
+    this.latestEvents.set(event, { data, meta });
+    if (this.latestEvents.size > MAX_LATEST_EVENTS) this.latestEvents.delete(this.latestEvents.keys().next().value as string);
+  }
+
+  /**
+   * The most recent event of this name seen by this tab, or `undefined`: a synchronous "current value"
+   * for state-like events (`sse.latest('price')?.data`). Includes replayed history. Survives reconnects.
+   */
+  latest<K extends keyof TEvents & string>(event: K): { data: TEvents[K]; meta: EventMeta } | undefined;
+  latest(event: string): { data: unknown; meta: EventMeta } | undefined;
+  latest(event: string): { data: unknown; meta: EventMeta } | undefined {
+    return this.latestEvents.get(event);
   }
 
   private onLifecycle(m: { type: string; retry?: ReconnectInfo; state?: ConnectionState; error?: SerializedSseError; isLeader?: boolean; lastEventId?: string }): void {

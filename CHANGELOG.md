@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- **`latest(event)`:** synchronous access to the newest event per name (bounded to 200 names).
 - **Safari SharedWorker recovery:** WebKit ends the worker with its creating tab; tabs now detect a silent worker (`workerSilenceMs`, default 35 s), re-create it and resume from `Last-Event-ID`.
 - e2e now runs in Chromium, Firefox and WebKit (`E2E_BROWSER`); CI matrix. 
 - **`reconnectInfo`:** attempt, backoff and next-attempt time while reconnecting, visible in every tab (for "retrying in N s" UIs); `SseConnection.retryInfo` / `onRetry`.

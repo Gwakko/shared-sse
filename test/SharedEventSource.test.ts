@@ -1272,3 +1272,24 @@ describe('SharedEventSource — safety', () => {
     expect(s.cancelled).toBe(true);
   });
 });
+
+describe('SharedEventSource — latest()', () => {
+  it('returns the newest event per name, undefined for unknown, and is bounded', async () => {
+    const s = sseResponse();
+    const { sse } = tab([s]);
+    await sse.connect();
+    await until(() => expect(sse.connected).toBe(true));
+    expect(sse.latest('price')).toBeUndefined();
+    s.push('event: price\nid: 1\ndata: 10\n\nevent: price\nid: 2\ndata: 11\n\nevent: other\nid: 3\ndata: "x"\n\n');
+    await until(() => expect(sse.latest('other')?.data).toBe('x'));
+    expect(sse.latest('price')).toMatchObject({ data: 11, meta: { id: '2', event: 'price' } });
+
+    let burst = '';
+    for (let i = 0; i < 250; i++) burst += `event: n${i}\ndata: ${i}\n\n`;
+    s.push(burst);
+    await until(() => expect(sse.latest('n249')?.data).toBe(249));
+    expect(sse.latest('n0')).toBeUndefined(); // evicted
+    expect(sse.latest('n249')).toBeDefined();
+    expect((sse as any).latestEvents.size).toBeLessThanOrEqual(200);
+  });
+});
