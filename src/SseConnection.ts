@@ -2,7 +2,7 @@ import './utils/disposable';
 import { SSE_DEFAULTS } from './constants';
 import { SseError } from './errors';
 import { SseParser } from './SseParser';
-import type { ConnectionState, HeadersResolver, Logger, SseConnectionOptions, SseMessage, Unsubscribe } from './types';
+import type { ConnectionState, HeadersResolver, ReconnectInfo, Logger, SseConnectionOptions, SseMessage, Unsubscribe } from './types';
 
 const NOOP_LOGGER: Logger = { debug() {}, info() {}, warn() {}, error() {} };
 
@@ -42,6 +42,8 @@ export class SseConnection implements Disposable {
   private abort: AbortController | null = null;
   private wake: (() => void) | null = null;
   private attempts = 0;
+  private _retry: ReconnectInfo | undefined;
+  private readonly retryFns = new Set<(info: ReconnectInfo | undefined) => void>();
   private authRefreshed = false;
   private serverRetry: number | undefined;
   private _lastEventId: string | undefined;
@@ -101,6 +103,11 @@ export class SseConnection implements Disposable {
     this._lastEventId = undefined;
   }
 
+  /** Backoff details while `reconnecting` (for a "retrying in 5 s" UI), else undefined. */
+  get retryInfo(): ReconnectInfo | undefined {
+    return this._retry;
+  }
+
   /** Last fatal / terminal error, if any. */
   get error(): SseError | undefined {
     return this.lastError;
@@ -128,6 +135,11 @@ export class SseConnection implements Disposable {
   onStateChange(fn: (s: ConnectionState) => void): Unsubscribe {
     this.stateFns.add(fn);
     return () => this.stateFns.delete(fn);
+  }
+
+  onRetry(fn: (info: ReconnectInfo | undefined) => void): Unsubscribe {
+    this.retryFns.add(fn);
+    return () => this.retryFns.delete(fn);
   }
 
   onError(fn: (e: SseError) => void): Unsubscribe {
@@ -208,6 +220,7 @@ export class SseConnection implements Disposable {
         if (!this.alive(gen)) return;
       }
 
+      this.setRetry(undefined); // the backoff is over; this is the attempt itself
       this.setState(first && this.attempts === 0 ? 'connecting' : 'reconnecting');
       first = false;
 
@@ -237,8 +250,9 @@ export class SseConnection implements Disposable {
             this.fail(new SseError('retries-exhausted', `Gave up after ${this.opts.maxRetries} reconnect attempts`));
             return;
           }
-          this.setState('reconnecting');
           const delay = outcome.delay ?? this.backoffDelay(this.attempts);
+          this.setRetry({ attempt: this.attempts, delayMs: delay, nextAttemptAt: Date.now() + delay });
+          this.setState('reconnecting');
           this.log.debug('[SSE] retry', { attempt: this.attempts, delay });
           if (delay > 0) await this.sleep(gen, delay);
           break;
@@ -477,7 +491,20 @@ export class SseConnection implements Disposable {
     this.onlineListener = null;
   }
 
+  private setRetry(info: ReconnectInfo | undefined): void {
+    if (!info && !this._retry) return;
+    this._retry = info;
+    for (const fn of this.retryFns) {
+      try {
+        fn(info);
+      } catch (e) {
+        this.log.error('[SSE] retry handler threw', e);
+      }
+    }
+  }
+
   private setState(s: ConnectionState): void {
+    if (s !== 'reconnecting') this.setRetry(undefined);
     if (this._state === s) return;
     this._state = s;
     this.log.debug('[SSE] state', s);

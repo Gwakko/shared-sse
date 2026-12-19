@@ -15,6 +15,7 @@ import type { FromWorker, PortLike, SharedWorkerLike, ToWorker, WorkerOptions } 
 import { Metrics, type MetricsSnapshot } from './metrics';
 import { RecentIds, hash, redact, resolveSafeUrl, safeJsonParse } from './utils/security';
 import type {
+  ReconnectInfo,
   ConnectionState,
   EventHandler,
   EventMap,
@@ -62,6 +63,7 @@ interface WireState {
   token?: string | null;
   /** tabId of the joiner this reply answers; other tabs ignore it. */
   to?: string;
+  retry?: ReconnectInfo;
 }
 
 /**
@@ -206,6 +208,7 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
           lastEventId: this._lastEventId,
           token: this.runtimeToken,
           to: h?.from,
+          retry: this.conn?.retryInfo,
         };
         this.bus.publish(BUS.STATE, reply);
       }),
@@ -219,6 +222,7 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
         if (s.token !== undefined && this.runtimeToken === undefined) this.runtimeToken = s.token;
         // For a late joiner this is a normal idle → <state> transition, so
         // onConnect() etc. fire as if it had been there from the start.
+        this.retryInfo = s.retry;
         this.onLifecycle({ type: 'state', state: s.state });
         // The group gave up before this page existed (server was down, now maybe back).
         // Opening a page is a fresh reason to try again — once per joining tab, so it
@@ -264,6 +268,11 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
     return this.vis ? !this.vis.hidden : true;
   }
 
+  /** While `reconnecting`: attempt number, backoff and when the next attempt starts (any tab). Undefined otherwise. */
+  get reconnectInfo(): ReconnectInfo | undefined {
+    return this.state === 'reconnecting' ? this.retryInfo : undefined;
+  }
+
   /** One-call diagnostic snapshot for logs, bug reports and a debug panel. Contains no tokens. */
   debugInfo(): {
     url: string;
@@ -275,6 +284,7 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
     topics: string[];
     historyEvents: Record<string, number>;
     metrics: MetricsSnapshot;
+    reconnect: ReconnectInfo | undefined;
     disposed: boolean;
   } {
     return {
@@ -287,6 +297,7 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
       topics: [...this.ownTopics],
       historyEvents: Object.fromEntries([...this.history].map(([k, v]) => [k, v.length])),
       metrics: this.metrics,
+      reconnect: this.reconnectInfo,
       disposed: this.disposed,
     };
   }
@@ -561,6 +572,7 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
         this.bus.broadcast(BUS.LIFECYCLE, { type: 'state', state, lastEventId: conn.lastEventId });
       }),
       conn.onError((e) => this.bus.broadcast(BUS.LIFECYCLE, { type: 'error', error: e.toJSON() })),
+      conn.onRetry((retry) => this.bus.broadcast(BUS.LIFECYCLE, { type: 'retry', retry })),
     );
     this.pausing = false;
     if (this.topicsEnabled) {
@@ -852,7 +864,7 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
     this.subs.emit(LIFECYCLE.ANY, m.data, meta);
   }
 
-  private onLifecycle(m: { type: string; state?: ConnectionState; error?: SerializedSseError; isLeader?: boolean; lastEventId?: string }): void {
+  private onLifecycle(m: { type: string; retry?: ReconnectInfo; state?: ConnectionState; error?: SerializedSseError; isLeader?: boolean; lastEventId?: string }): void {
     switch (m.type) {
       case 'state': {
         if (!m.state) return;
@@ -880,12 +892,16 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
         this.lastErrorFromBus = SseError.from(m.error);
         this.subs.emit(LIFECYCLE.ERROR, this.lastErrorFromBus);
         break;
+      case 'retry':
+        this.retryInfo = m.retry;
+        break;
       case 'leader':
         if (!this.workerPort) this.subs.emit(LIFECYCLE.LEADER, m.isLeader); // with a worker nobody "leads" among the tabs
         break;
         break;
     }
   }
+  private retryInfo: ReconnectInfo | undefined;
   private lastErrorFromBus: SseError | undefined;
 
   private applyToken(token: string | null, origin: boolean): void {

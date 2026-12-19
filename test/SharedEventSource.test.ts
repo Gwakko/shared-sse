@@ -1078,6 +1078,35 @@ describe('SharedEventSource — history for late joiners', () => {
   });
 });
 
+describe('SharedEventSource — reconnectInfo', () => {
+  it('every tab (and a late joiner) can show "retrying in …" while the leader backs off', async () => {
+    const f = scriptedFetch([new Error('down')]);
+    const ch = 'retryinfo-1';
+    const a = tab(f, { reconnectBaseDelay: 400, reconnectMaxDelay: 400 }, ch).sse;
+    const b = tab(f, { reconnectBaseDelay: 400, reconnectMaxDelay: 400 }, ch).sse;
+    await a.connect();
+    await b.connect();
+    await until(() => expect(b.state).toBe('reconnecting'));
+    await until(() => expect(b.reconnectInfo).toBeDefined());
+    expect(b.reconnectInfo!.attempt).toBeGreaterThanOrEqual(1);
+    expect(b.reconnectInfo!.nextAttemptAt).toBeGreaterThan(Date.now() - 50);
+    expect(b.debugInfo().reconnect).toEqual(b.reconnectInfo);
+
+    const c = tab(f, { reconnectBaseDelay: 400, reconnectMaxDelay: 400 }, ch).sse; // joins mid-backoff
+    await c.connect();
+    await until(() => expect(c.reconnectInfo).toBeDefined());
+    a.reconnect(); // fresh attempt resets the budget; once connected there is no info
+  });
+
+  it('is undefined unless reconnecting', async () => {
+    const { sse } = tab([sseResponse()]);
+    expect(sse.reconnectInfo).toBeUndefined();
+    await sse.connect();
+    await until(() => expect(sse.connected).toBe(true));
+    expect(sse.reconnectInfo).toBeUndefined();
+  });
+});
+
 describe('SharedEventSource — auth', () => {
   it('sends the token as an Authorization header, never in the URL', async () => {
     const { sse, f } = tab([sseResponse()], { auth: () => 'tok123' });

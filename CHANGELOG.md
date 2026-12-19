@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- **`reconnectInfo`:** attempt, backoff and next-attempt time while reconnecting, visible in every tab (for "retrying in N s" UIs); `SseConnection.retryInfo` / `onRetry`.
 - Release workflow: pushing a `vX.Y.Z` tag publishes to npm with provenance (needs the `NPM_TOKEN` secret).
 - **`fromSchemas({ event: schema })`** builds the `validate` option from zod-like schemas (optional strict allow-list).
 - **`debugInfo()`** diagnostic snapshot without secrets.

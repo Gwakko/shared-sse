@@ -28,6 +28,30 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+describe('SseConnection — retryInfo', () => {
+  it('exposes attempt/delay/nextAttemptAt while backing off, notifies, and clears when the attempt starts', async () => {
+    const { conn, f } = setup([new Error('down'), new Error('down'), sseResponse()]);
+    const seen: Array<{ attempt: number; delayMs: number; nextAttemptAt: number } | undefined> = [];
+    conn.onRetry((i) => seen.push(i));
+    const t0 = Date.now();
+    conn.start();
+    await tick();
+    expect(conn.state).toBe('reconnecting');
+    expect(conn.retryInfo).toMatchObject({ attempt: 1 });
+    expect(conn.retryInfo!.delayMs).toBeGreaterThan(0);
+    expect(conn.retryInfo!.nextAttemptAt).toBe(t0 + conn.retryInfo!.delayMs);
+
+    await tick(conn.retryInfo!.delayMs); // backoff over → attempt 2 starts (info cleared), fails → attempt 2 info
+    expect(f.calls.length).toBeGreaterThanOrEqual(2);
+    expect(seen.map((s) => s?.attempt)).toEqual([1, undefined, 2]);
+    await tick(conn.retryInfo!.delayMs);
+    await tick();
+    expect(conn.state).toBe('connected');
+    expect(conn.retryInfo).toBeUndefined();
+    conn[Symbol.dispose]();
+  });
+});
+
 describe('SseConnection — happy path', () => {
   it('connects, sends SSE headers and delivers events', async () => {
     const s1 = sseResponse();

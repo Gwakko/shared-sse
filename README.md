@@ -104,6 +104,7 @@ const sse = new SharedEventSource<Events>(url, options);
 | `sync(key, value)` · `getSync(key)` · `onSync(key, fn)` | tiny cross-tab key/value state, no server round-trip |
 | `disconnect()` / `[Symbol.dispose]()` | leave the group; a leader hands over to another tab |
 | `state` · `connected` · `tabRole` · `lastEventId` · `isActive` · `isAuthenticated` | read-only status |
+| `reconnectInfo` | while `reconnecting`: `{ attempt, delayMs, nextAttemptAt }` (epoch ms) in **every** tab — render "retrying in 5 s…" with a timer; `undefined` otherwise. Also in `debugInfo().reconnect` |
 | `metrics` | snapshot of this tab's counters and fan-out latency, see [Metrics](#metrics) |
 | `debugInfo()` | one-call diagnostic snapshot (url without query, state, role, transport, cursor, topics, history sizes, metrics) — never contains tokens |
 

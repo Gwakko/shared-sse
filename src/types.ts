@@ -6,6 +6,13 @@ export type Unsubscribe = () => void;
 import type { MetricEvent } from './metrics';
 import type { SharedWorkerLike } from './worker/protocol';
 
+/** While `reconnecting`: which attempt, how long the backoff is, and when it ends (epoch ms). */
+export interface ReconnectInfo {
+  attempt: number;
+  delayMs: number;
+  nextAttemptAt: number;
+}
+
 export type TabRole = 'leader' | 'follower';
 export type EventMap = Record<string, unknown>;
 

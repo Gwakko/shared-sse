@@ -27,6 +27,7 @@ export type {
   TokenRefreshOptions,
   SseConnectionOptions,
   ConnectionState,
+  ReconnectInfo,
   TabRole,
   Unsubscribe,
   EventHandler,
