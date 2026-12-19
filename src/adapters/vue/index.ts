@@ -34,7 +34,7 @@ export function useSharedEventSource<T extends EventMap = EventMap>(): SharedEve
 /** Latest value of an event as a ref; optional callback runs per event. */
 export function useSseEvent<T = unknown>(event: string, callback?: (data: T, meta: EventMeta) => void): Readonly<Ref<T | undefined>> {
   const sse = useSharedEventSource();
-  const value = shallowRef<T | undefined>(undefined);
+  const value = shallowRef<T | undefined>(sse.latest(event)?.data as T | undefined);
   const off = sse.on(event, (data: T, meta: EventMeta) => {
     value.value = data;
     callback?.(data, meta);

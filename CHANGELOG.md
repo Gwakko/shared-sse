@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Adapters (React `useSseEvent`, Vue `useSseEvent`, Angular `sseEvent`, Svelte `sseEvent`) start from `latest(event)`, so a component that mounts late shows the current value at once instead of `undefined`.
 - **`latest(event)`:** synchronous access to the newest event per name (bounded to 200 names).
 - **Safari SharedWorker recovery:** WebKit ends the worker with its creating tab; tabs now detect a silent worker (`workerSilenceMs`, default 35 s), re-create it and resume from `Last-Event-ID`.
 - e2e now runs in Chromium, Firefox and WebKit (`E2E_BROWSER`); CI matrix. 

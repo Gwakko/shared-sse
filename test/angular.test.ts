@@ -42,6 +42,17 @@ describe('Angular adapter', () => {
     await until(() => expect(s.cancelled).toBe(true));
   });
 
+  it('sseEvent() starts from the current value for a component created late', async () => {
+    const s = sseResponse();
+    const root = app(scriptedFetch([s]));
+    const sse = root.get(SHARED_EVENT_SOURCE);
+    await until(() => expect(sse.connected).toBe(true));
+    s.push('event: price\nid: 1\ndata: 42\n\n');
+    await until(() => expect(sse.latest('price')?.data).toBe(42));
+    const sig = runInInjectionContext(root, () => sseEvent<number>('price'));
+    expect(sig()).toBe(42);
+  });
+
   it('sseEvent() is a readonly signal with the latest value and runs the callback', async () => {
     const s = sseResponse();
     const root = app(scriptedFetch([s]));

@@ -33,7 +33,10 @@ export function getSharedEventSource<T extends EventMap = EventMap>(): SharedEve
  * Pass `sse` explicitly outside of component initialisation.
  */
 export function sseEvent<T = unknown>(event: string, sse: SharedEventSource = getSharedEventSource()): Readable<T | undefined> {
-  return readable<T | undefined>(undefined, (set) => sse.on(event, (data: T, _meta: EventMeta) => set(data)));
+  return readable<T | undefined>(sse.latest(event)?.data as T | undefined, (set) => {
+    set(sse.latest(event)?.data as T | undefined); // a late subscriber starts from the current value
+    return sse.on(event, (data: T, _meta: EventMeta) => set(data));
+  });
 }
 
 /** Connection state and role as one store: `$status.state`, `$status.tabRole`. */

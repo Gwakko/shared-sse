@@ -45,7 +45,7 @@ export function injectSharedEventSource<T extends EventMap = EventMap>(): Shared
 export function sseEvent<T = unknown>(event: string, callback?: (data: T, meta: EventMeta) => void): Signal<T | undefined> {
   assertInInjectionContext(sseEvent);
   const sse = injectSharedEventSource();
-  const value = signal<T | undefined>(undefined);
+  const value = signal<T | undefined>(sse.latest(event)?.data as T | undefined);
   const off = sse.on(event, (data: T, meta: EventMeta) => {
     value.set(data);
     callback?.(data, meta);

@@ -38,6 +38,16 @@ describe('Svelte adapter', () => {
     expect(sse.topics).toEqual([]);
   });
 
+  it('sseEvent() starts from the current value for a component that mounts late', async () => {
+    const s = sseResponse();
+    const { sse } = make([s]);
+    await sse.connect();
+    await until(() => expect(sse.connected).toBe(true));
+    s.push('event: price\nid: 1\ndata: 42\n\n');
+    await until(() => expect(sse.latest('price')?.data).toBe(42));
+    expect(get(sseEvent<number>('price', sse))).toBe(42);
+  });
+
   it('sseStatus() follows state and role', async () => {
     const f = scriptedFetch([sseResponse(), sseResponse()]);
     const { sse } = make(undefined, { fetch: f.fn });

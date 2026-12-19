@@ -68,7 +68,7 @@ export function useSharedEventSourceOrThrow<T extends EventMap = EventMap>(): Sh
  */
 export function useSseEvent<T = unknown>(event: string, callback?: (data: T, meta: EventMeta) => void): T | undefined {
   const sse = useSharedEventSource();
-  const [value, setValue] = useState<T | undefined>(undefined);
+  const [value, setValue] = useState<T | undefined>(() => sse?.latest(event)?.data as T | undefined);
   const cb = useRef(callback);
   cb.current = callback;
   useEffect(() => {
