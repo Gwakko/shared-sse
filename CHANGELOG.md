@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+- **`onStale(event, { after }, fn)`:** notifies when an event name goes quiet and when it returns.
+
 ## 0.8.0
 - **List helpers** in every adapter: `useSseList` (React, Vue), `sseList` (Angular, Svelte) — a capped array of one event's payloads (`max`, `newestFirst`, `interval`), one update per burst.
 - **`onBatch(event, fn, { interval, maxSize, signal })`:** burst handling — events delivered as arrays, flushed on unsubscribe.

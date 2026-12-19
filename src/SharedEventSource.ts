@@ -130,7 +130,7 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
   private historyApplied = false;
   private readonly waiters = new Set<(e: SseError) => void>();
   private readonly cleanups: Unsubscribe[] = [];
-  private readonly latestEvents = new Map<string, { data: unknown; meta: EventMeta }>();
+  private readonly latestEvents = new Map<string, { data: unknown; meta: EventMeta; at: number }>();
   private readonly dom = new AbortController();
 
   /** Tab side of the SharedWorker transport (null = ordinary leader election). */
@@ -437,6 +437,50 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
       flush();
     };
     this.cleanups.push(stop); // dispose() flushes what is pending too
+    return this.bindSignal(stop, options.signal);
+  }
+
+  /**
+   * Notice when an event name goes quiet: `handler(true)` once no `event` arrived for `after` ms,
+   * `handler(false)` when one arrives again. The clock starts now (or at the newest `latest()` event),
+   * so a feed that never speaks becomes stale too. Use for "prices are stale" banners.
+   */
+  onStale(event: string, options: { after: number; signal?: AbortSignal }, handler: (stale: boolean) => void): Unsubscribe {
+    const { after } = options;
+    if (!(after > 0)) throw new SseError('protocol', 'onStale: `after` must be a positive number of milliseconds');
+    let stale = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const set = (v: boolean) => {
+      if (v === stale) return;
+      stale = v;
+      try {
+        handler(v);
+      } catch (e) {
+        this.log.error('[SharedSSE] onStale handler threw', e);
+      }
+    };
+    const arm = (wait: number) => {
+      clearTimeout(timer);
+      timer = setTimeout(() => set(true), wait);
+    };
+    const last = this.latestEvents.get(event)?.at;
+    const elapsed = last === undefined ? 0 : Date.now() - last;
+    if (elapsed >= after) set(true);
+    else arm(after - elapsed);
+    const off = this.subs.on(event, () => {
+      set(false);
+      arm(after);
+    });
+    let done = false;
+    const stop = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      off();
+      const i = this.cleanups.indexOf(stop);
+      if (i >= 0) this.cleanups.splice(i, 1);
+    };
+    this.cleanups.push(stop);
     return this.bindSignal(stop, options.signal);
   }
 
@@ -983,7 +1027,7 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
   /** The newest event per name (bounded: a server inventing names cannot grow it without limit). */
   private remember(event: string, data: unknown, meta: EventMeta): void {
     this.latestEvents.delete(event); // re-insert: Map order = recency
-    this.latestEvents.set(event, { data, meta });
+    this.latestEvents.set(event, { data, meta, at: Date.now() });
     if (this.latestEvents.size > MAX_LATEST_EVENTS) this.latestEvents.delete(this.latestEvents.keys().next().value as string);
   }
 
@@ -994,7 +1038,8 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
   latest<K extends keyof TEvents & string>(event: K): { data: TEvents[K]; meta: EventMeta } | undefined;
   latest(event: string): { data: unknown; meta: EventMeta } | undefined;
   latest(event: string): { data: unknown; meta: EventMeta } | undefined {
-    return this.latestEvents.get(event);
+    const e = this.latestEvents.get(event);
+    return e && { data: e.data, meta: e.meta };
   }
 
   private onLifecycle(m: { type: string; retry?: ReconnectInfo; state?: ConnectionState; error?: SerializedSseError; isLeader?: boolean; lastEventId?: string }): void {

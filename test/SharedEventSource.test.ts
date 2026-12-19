@@ -1384,3 +1384,37 @@ describe('SharedEventSource — onBatch() and dispose', () => {
     expect(batches).toEqual([[1]]);
   });
 });
+
+describe('SharedEventSource — onStale()', () => {
+  it('flags a quiet event name and clears it when the event returns; stops on unsubscribe', async () => {
+    const s = sseResponse();
+    const { sse } = tab([s]);
+    await sse.connect();
+    await until(() => expect(sse.connected).toBe(true));
+    const log: boolean[] = [];
+    const off = sse.onStale('price', { after: 80 }, (v) => log.push(v));
+    await until(() => expect(log).toEqual([true])); // never spoke: stale after 80 ms
+    s.push('event: price\nid: 1\ndata: 1\n\n');
+    await until(() => expect(log).toEqual([true, false]));
+    await until(() => expect(log).toEqual([true, false, true])); // quiet again
+    off();
+    s.push('event: price\nid: 2\ndata: 2\n\n');
+    await new Promise((r) => setTimeout(r, 150));
+    expect(log).toEqual([true, false, true]);
+    expect(() => sse.onStale('x', { after: 0 }, () => {})).toThrow(/positive/);
+  });
+
+  it('is stale at once when the newest event is already older than `after`', async () => {
+    const s = sseResponse();
+    const { sse } = tab([s]);
+    await sse.connect();
+    await until(() => expect(sse.connected).toBe(true));
+    s.push('event: price\nid: 1\ndata: 1\n\n');
+    await until(() => expect(sse.latest('price')?.data).toBe(1));
+    await new Promise((r) => setTimeout(r, 70));
+    const log: boolean[] = [];
+    const off = sse.onStale('price', { after: 50 }, (v) => log.push(v));
+    expect(log).toEqual([true]);
+    off();
+  });
+});
