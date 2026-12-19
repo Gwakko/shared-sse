@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+- **`fromSchemas({ event: schema })`** builds the `validate` option from zod-like schemas (optional strict allow-list).
+- **`debugInfo()`** diagnostic snapshot without secrets.
 - **SharedWorker liveness:** the worker pings its tabs; a tab silent for 60 s is dropped (the stream closes when none is left) and a frozen tab that wakes up rejoins automatically.
 - **Svelte adapter** (`@gwakko/shared-sse/svelte`): `setSharedEventSource`, `getSharedEventSource`, and lazy `sseEvent` / `sseStatus` / `sseAuth` stores.
 - CI (GitHub Actions): typecheck + unit tests on Node 20/22 + build, Playwright e2e, and the contract test against the Node, Go and PHP servers (`scripts/smoke-all.sh`).

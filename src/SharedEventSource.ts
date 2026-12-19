@@ -13,7 +13,7 @@ import { jwtExpiry } from './utils/security';
 import { StaticCoordinator } from './StaticCoordinator';
 import type { FromWorker, PortLike, SharedWorkerLike, ToWorker, WorkerOptions } from './worker/protocol';
 import { Metrics, type MetricsSnapshot } from './metrics';
-import { RecentIds, hash, resolveSafeUrl, safeJsonParse } from './utils/security';
+import { RecentIds, hash, redact, resolveSafeUrl, safeJsonParse } from './utils/security';
 import type {
   ConnectionState,
   EventHandler,
@@ -262,6 +262,33 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
 
   get isActive(): boolean {
     return this.vis ? !this.vis.hidden : true;
+  }
+
+  /** One-call diagnostic snapshot for logs, bug reports and a debug panel. Contains no tokens. */
+  debugInfo(): {
+    url: string;
+    state: ConnectionState;
+    tabRole: TabRole;
+    transport: 'tab-election' | 'shared-worker';
+    lastEventId: string | undefined;
+    authenticated: boolean;
+    topics: string[];
+    historyEvents: Record<string, number>;
+    metrics: MetricsSnapshot;
+    disposed: boolean;
+  } {
+    return {
+      url: redact(this.url),
+      state: this.state,
+      tabRole: this.tabRole,
+      transport: this.workerPort ? 'shared-worker' : 'tab-election',
+      lastEventId: this._lastEventId,
+      authenticated: this.isAuthenticated,
+      topics: [...this.ownTopics],
+      historyEvents: Object.fromEntries([...this.history].map(([k, v]) => [k, v.length])),
+      metrics: this.metrics,
+      disposed: this.disposed,
+    };
   }
 
   /** Snapshot of this tab's counters and fan-out latency (see `onMetric` for push). */

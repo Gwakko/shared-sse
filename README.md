@@ -105,6 +105,7 @@ const sse = new SharedEventSource<Events>(url, options);
 | `disconnect()` / `[Symbol.dispose]()` | leave the group; a leader hands over to another tab |
 | `state` · `connected` · `tabRole` · `lastEventId` · `isActive` · `isAuthenticated` | read-only status |
 | `metrics` | snapshot of this tab's counters and fan-out latency, see [Metrics](#metrics) |
+| `debugInfo()` | one-call diagnostic snapshot (url without query, state, role, transport, cursor, topics, history sizes, metrics) — never contains tokens |
 
 **States** (`state`, `onStateChange`): `idle` → `connecting` → `connected`; `reconnecting` (backing off), `offline` (browser offline, retries paused), `paused` (every tab hidden, see [Pausing](#pausing-in-the-background)), `failed` (gave up — call `reconnect()`), `closed` (disconnected or logged out).
 
@@ -389,6 +390,12 @@ const Order = z.object({ id: z.string(), total: z.number() });
 
 new SharedEventSource('/api/stream', {
   validate: (event, data) => (event === 'order.created' ? Order.safeParse(data).success : true),
+});
+
+// or declaratively — anything with `safeParse` (zod) or a throwing `parse`:
+import { fromSchemas } from '@gwakko/shared-sse';
+new SharedEventSource('/api/stream', {
+  validate: fromSchemas({ 'order.created': Order, price: z.number() }, { unknown: 'reject' }),  // 'reject' = strict allow-list
 });
 ```
 
