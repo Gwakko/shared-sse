@@ -1,0 +1,95 @@
+import { test, expect, type BrowserContext, type Page } from '@playwright/test';
+
+const SERVER = 'http://localhost:3100';
+const auth = { Authorization: 'Bearer demo-token', 'Content-Type': 'application/json' };
+
+const publish = async (event: string, data: unknown = 1) => {
+  const r = await fetch(`${SERVER}/publish`, { method: 'POST', headers: auth, body: JSON.stringify({ event, data }) });
+  expect(r.status).toBe(201);
+  return ((await r.json()) as { id: number }).id;
+};
+const clients = async () => ((await (await fetch(`${SERVER}/health`)).json()) as { clients: number }).clients;
+
+async function openTab(ctx: BrowserContext, params: Record<string, string> = {}): Promise<Page> {
+  const page = await ctx.newPage();
+  await page.goto('/?' + new URLSearchParams({ port: '3100', ...params }));
+  await page.waitForFunction(() => (window as any).ready === true);
+  return page;
+}
+const events = (p: Page, names?: string[]) =>
+  p.evaluate((n) => (window as any).events.filter((e: any) => !n || n.includes(e.event)).map((e: any) => `${e.event}:${e.id}`), names ?? null);
+const role = (p: Page) => p.evaluate(() => (window as any).sse.tabRole as string);
+const connected = (p: Page) => p.waitForFunction(() => (window as any).sse.connected === true);
+
+for (const election of ['locks', 'broadcast']) {
+  test.describe(`election: ${election}`, () => {
+    test('three tabs share ONE server connection and all receive every event', async ({ browser }) => {
+      const ctx = await browser.newContext();
+      const tabs = [await openTab(ctx, { election }), await openTab(ctx, { election }), await openTab(ctx, { election })];
+      for (const t of tabs) await connected(t);
+      await expect.poll(clients).toBe(1);
+      expect((await Promise.all(tabs.map(role))).filter((r) => r === 'leader')).toHaveLength(1);
+
+      const id = await publish('ping', 'x');
+      for (const t of tabs) await expect.poll(() => events(t, ['ping'])).toEqual([`ping:${id}`]);
+      await ctx.close();
+    });
+
+    test('closing the leader hands over: still ONE connection, no lost or duplicated events', async ({ browser }) => {
+      const ctx = await browser.newContext();
+      const tabs = [await openTab(ctx, { election }), await openTab(ctx, { election }), await openTab(ctx, { election })];
+      for (const t of tabs) await connected(t);
+      const ids: number[] = [await publish('n'), await publish('n')];
+
+      const roles = await Promise.all(tabs.map(role));
+      const leader = tabs[roles.indexOf('leader')]!;
+      const rest = tabs.filter((t) => t !== leader);
+      await leader.close();
+      ids.push(await publish('n')); // possibly published while nobody leads
+      for (const t of rest) await expect.poll(() => events(t, ['n']), { timeout: 15_000 }).toEqual(ids.map((i) => `n:${i}`));
+      ids.push(await publish('n'));
+      for (const t of rest) await expect.poll(() => events(t, ['n'])).toEqual(ids.map((i) => `n:${i}`));
+      await expect.poll(clients).toBe(1);
+      expect((await Promise.all(rest.map(role))).filter((r) => r === 'leader')).toHaveLength(1);
+      await ctx.close();
+    });
+  });
+}
+
+test('reload keeps sessionStorage: the replay covers exactly what was missed', async ({ browser }) => {
+  const ctx = await browser.newContext();
+  const page = await openTab(ctx, { storage: 'session' });
+  await connected(page);
+  const first = await publish('r');
+  await expect.poll(() => events(page, ['r'])).toEqual([`r:${first}`]);
+  await page.evaluate(() => (window as any).sse.disconnect()); // leaves the group; flushes the cursor
+  const missed = [await publish('r'), await publish('r')];
+  await page.reload();
+  await page.waitForFunction(() => (window as any).ready === true);
+  await connected(page);
+  await expect.poll(() => events(page, ['r'])).toEqual(missed.map((i) => `r:${i}`)); // not `first` again, nothing skipped
+  await ctx.close();
+});
+
+test('topics: the stream carries only the union of what the tabs asked for', async ({ browser }) => {
+  const ctx = await browser.newContext();
+  const a = await openTab(ctx, { topics: 'alpha' });
+  const b = await openTab(ctx, { topics: 'beta' });
+  await connected(a);
+  await connected(b);
+  await expect.poll(clients).toBe(1);
+  await a.waitForTimeout(300); // let the leader settle on the union (it reconnects once if it started with a subset)
+  await connected(a);
+  await connected(b);
+
+  const ia = await publish('alpha');
+  await publish('gamma'); // nobody asked for it
+  const ib = await publish('beta');
+  for (const t of [a, b]) await expect.poll(() => events(t)).toEqual([`alpha:${ia}`, `beta:${ib}`]);
+
+  await b.evaluate(() => (window as any).sse.subscribe('gamma'));
+  await expect.poll(async () => (await events(a)).length, { timeout: 10_000 }).toBeGreaterThanOrEqual(2);
+  const ig = await publish('gamma');
+  for (const t of [a, b]) await expect.poll(() => events(t, ['gamma'])).toContain(`gamma:${ig}`);
+  await ctx.close();
+});

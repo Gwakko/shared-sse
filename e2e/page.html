@@ -1,0 +1,21 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>shared-sse e2e</title>
+<script type="module">
+  import { SharedEventSource, webStorage } from '/dist/index.js';
+
+  const q = new URLSearchParams(location.search);
+  window.events = []; // { event, data, id }
+  window.states = [];
+  window.roles = [];
+  const opts = { auth: () => 'demo-token', reconnectBaseDelay: 100, debug: false };
+  if (q.get('election')) opts.election = q.get('election');
+  if (q.has('topics')) opts.topics = q.get('topics') === '' ? [] : q.get('topics').split(',');
+  if (q.get('storage') === 'session') opts.storage = webStorage('session');
+  window.sse = new SharedEventSource(`http://localhost:${q.get('port')}/stream`, opts);
+  sse.onAny((data, meta) => window.events.push({ event: meta.event, data, id: meta.id }));
+  sse.onStateChange((s) => window.states.push(s));
+  sse.onLeaderChange((l) => window.roles.push(l ? 'leader' : 'follower'));
+  await sse.connect();
+  window.ready = true;
+</script>

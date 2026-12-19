@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+- Tests: Playwright e2e suite in a real browser (`npm run test:e2e`): one connection for 3 tabs, leader handover (Web Locks and BroadcastChannel), reload resume from `sessionStorage`, topics.
+
 ## 0.3.0
 - **Topics:** server-side filtering by event name — option `topics`, `subscribe()` / `unsubscribe()`; the leader requests the union of all tabs (`?topics=a,b`). Reference servers (Node, Go, PHP) and the contract test support it.
 
