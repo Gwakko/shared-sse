@@ -244,3 +244,69 @@ describe('server hub — hooks and stats', () => {
     void c;
   });
 });
+
+describe('server hub — respond(Request): Response', () => {
+  const dec = new TextDecoder();
+  async function readUntil(reader: ReadableStreamDefaultReader<Uint8Array>, re: RegExp) {
+    let text = '';
+    for (let i = 0; i < 20 && !re.test(text); i++) {
+      const r = await reader.read();
+      if (r.done) break;
+      text += dec.decode(r.value);
+    }
+    return text;
+  }
+
+  it('streams with the right headers, replays from Last-Event-ID, and delivers live events', async () => {
+    hub = createSseHub({ keepAliveMs: 50 });
+    hub.publish('m', 1);
+    hub.publish('m', 2);
+    const res = hub.respond(new Request('https://x.test/stream', { headers: { 'last-event-id': '1' } }));
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type')).toBe('text/event-stream');
+    expect(res.headers.get('x-accel-buffering')).toBe('no');
+    const reader = res.body!.getReader();
+    const first = await readUntil(reader, /id: 2/);
+    expect(first).toContain('retry: 3000');
+    expect(first).toContain('id: 2\nevent: m\ndata: 2');
+    expect(first).not.toContain('id: 1\n');
+    hub.publish('m', 3);
+    expect(await readUntil(reader, /id: 3/)).toContain('data: 3');
+    await reader.cancel(); // the client leaves
+    await until(() => expect(hub.size).toBe(0));
+  });
+
+  it('answers 400 / 503 itself, honours tag and topics, and ends on abort and close()', async () => {
+    hub = createSseHub({ keepAliveMs: 50, maxClients: 1 });
+    const bad = hub.respond(new Request('https://x.test/stream?topics=bad%20name'));
+    expect(bad.status).toBe(400);
+    expect(await bad.json()).toEqual({ error: 'invalid topics' });
+
+    const ac = new AbortController();
+    const ok = hub.respond(new Request('https://x.test/stream?topics=a', { signal: ac.signal }), { tag: 'u1' });
+    expect(hub.size).toBe(1);
+    const busy = hub.respond(new Request('https://x.test/stream'));
+    expect(busy.status).toBe(503);
+    expect(busy.headers.get('retry-after')).toBe('5');
+
+    hub.publish('a', 'yes', { to: 'u1' });
+    hub.publish('b', 'no-topic');
+    hub.publish('a', 'other-user', { to: 'u2' });
+    const reader = ok.body!.getReader();
+    const text = await readUntil(reader, /yes/);
+    expect(text).toContain('data: "yes"');
+    expect(text).not.toContain('no-topic');
+    expect(text).not.toContain('other-user');
+
+    ac.abort(); // request aborted
+    await until(() => expect(hub.size).toBe(0));
+
+    const second = hub.respond(new Request('https://x.test/stream'));
+    expect(hub.size).toBe(1);
+    hub.close();
+    const r2 = second.body!.getReader();
+    let done = false;
+    for (let i = 0; i < 10 && !done; i++) done = (await r2.read()).done;
+    expect(done).toBe(true);
+  });
+});

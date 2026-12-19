@@ -117,6 +117,13 @@ export interface SseHub {
    * token is revoked. The clients reconnect, and your authentication refuses them. Returns how many were closed.
    */
   disconnect(match: PublishOptions['to']): number;
+  /**
+   * Web-standard flavour of `handle()`: take a `Request`, return a streaming `Response`. For anything that
+   * speaks fetch — Bun, Deno, Cloudflare Workers (single isolate), Next.js / Remix route handlers, Hono.
+   * Authenticate BEFORE calling this.
+   * @example  export const GET = (request: Request) => hub.respond(request, { tag: userId });
+   */
+  respond(request: Request, options?: HandleOptions): Response;
   /** Open streams, optionally only those whose tag matches. */
   count(match?: PublishOptions['to']): number;
   /** Open streams. */
@@ -265,6 +272,73 @@ export function createSseHub(options: SseHubOptions = {}): SseHub {
       });
       notify('onConnect', { tag: client.tag, resumed: replayed });
       return true;
+    },
+
+    respond(request, opts = {}) {
+      const enc = new TextEncoder();
+      const closers: (() => void)[] = [];
+      let ctl!: ReadableStreamDefaultController<Uint8Array>;
+      let closed = false;
+      const finish = (): void => {
+        if (closed) return;
+        closed = true;
+        for (const fn of closers) fn();
+      };
+      const body = new ReadableStream<Uint8Array>(
+        {
+          start(c) {
+            ctl = c;
+          },
+          cancel: finish, // the client went away
+        },
+        new ByteLengthQueuingStrategy({ highWaterMark: 1 << 20 }),
+      );
+      let status = 200;
+      let headers: Record<string, string> = {};
+      const stop = (how: 'end' | 'destroy'): void => {
+        if (closed && how === 'end') return;
+        finish();
+        try {
+          if (how === 'end') ctl.close();
+          else ctl.error(new Error('slow consumer'));
+        } catch {
+          /* already closed */
+        }
+      };
+      const res: HubResponse = {
+        writeHead(s, h) {
+          status = s;
+          headers = h ?? {};
+        },
+        write(chunk) {
+          if (!closed) ctl.enqueue(enc.encode(chunk));
+        },
+        end(chunk) {
+          if (chunk && !closed) ctl.enqueue(enc.encode(chunk));
+          stop('end');
+        },
+        destroy() {
+          stop('destroy');
+        },
+        get writableNeedDrain() {
+          return (ctl.desiredSize ?? 1) <= 0;
+        },
+        get destroyed() {
+          return closed;
+        },
+      };
+      const u = new URL(request.url);
+      const req: HubRequest = {
+        headers: { 'last-event-id': request.headers.get('last-event-id') ?? undefined },
+        url: u.pathname + u.search,
+        on(_event, fn) {
+          closers.push(fn);
+        },
+      };
+      if (request.signal.aborted) finish();
+      else request.signal.addEventListener('abort', finish, { once: true });
+      this.handle(req, res, opts);
+      return new Response(body, { status, headers });
     },
 
     disconnect(match) {

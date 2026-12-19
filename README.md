@@ -326,7 +326,7 @@ Writing a server in another language? Make `examples/smoke.mjs` pass against it.
 
 ## Server helper (Node)
 
-`@gwakko/shared-sse/server` is the server half of the contract as a zero-dependency library (the [Node reference server](#nodejs-server) is the same logic as a standalone script). It works with `node:http` and anything exposing a Node `req` / `res` (Express, Fastify's raw response, …).
+`@gwakko/shared-sse/server` is the server half of the contract as a zero-dependency library (the [Node reference server](#nodejs-server) is the same logic as a standalone script). It works with `node:http` and anything exposing a Node `req` / `res` (Express, Fastify's raw response, …), and with fetch-style runtimes through `respond()`.
 
 ```ts
 import { createServer } from 'node:http';
@@ -346,7 +346,9 @@ hub.publish('order.created', { id: 1 });       // → id 1, to every matching st
 process.on('SIGTERM', () => hub.close());      // clients reconnect and resume by id
 ```
 
-It numbers events, keeps a ring buffer, replays after `Last-Event-ID`, sends `resync` when the gap cannot be replayed (server restart or buffer overflow), filters by `?topics=` (absent = all, empty = none, invalid = 400), sends `retry:` and keep-alive comments, sets the proxy-safe headers, caps clients (503 + `Retry-After`) and drops clients that cannot keep up. **Observability:** `createSseHub({ onConnect, onDisconnect })` get `{ tag, resumed }` / `{ tag, reason: 'client' | 'slow' | 'closed' }` (a throwing hook is swallowed), and `hub.stats` is a snapshot of `published`, `clients`, `peakClients`, `connections`, `resumed`, `resyncs`, `slowDrops` and `refused` (503s).
+It numbers events, keeps a ring buffer, replays after `Last-Event-ID`, sends `resync` when the gap cannot be replayed (server restart or buffer overflow), filters by `?topics=` (absent = all, empty = none, invalid = 400), sends `retry:` and keep-alive comments, sets the proxy-safe headers, caps clients (503 + `Retry-After`) and drops clients that cannot keep up. **Web-standard runtimes:** `hub.respond(request, { tag })` takes a `Request` and returns a streaming `Response`, so the same hub serves Bun, Deno, Hono, and Next.js / Remix route handlers (`export const GET = (request) => hub.respond(request, { tag: userId })`). Everything above applies. The hub lives in one process / isolate: serverless platforms that start a fresh instance per request cannot hold a shared stream.
+
+**Observability:** `createSseHub({ onConnect, onDisconnect })` get `{ tag, resumed }` / `{ tag, reason: 'client' | 'slow' | 'closed' }` (a throwing hook is swallowed), and `hub.stats` is a snapshot of `published`, `clients`, `peakClients`, `connections`, `resumed`, `resyncs`, `slowDrops` and `refused` (503s).
 
 **Initial state:** `hub.handle(req, res, { snapshot: () => [{ event: 'price', data: current }] })` sends the current state to a stream that has no valid cursor (a fresh client, or after `resync`), without ids, so the client needs no separate fetch and its cursor is untouched. Topics are respected.
 

@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+- Server hub: `respond(request, options)` — `Request` → streaming `Response` for Bun, Deno, Hono, Next.js/Remix route handlers.
+
 ## 0.10.0
 - Server hub: per-user events — `handle(req, res, { tag })` and `publish(event, data, { to })` (value, array or predicate), applied to live delivery and replay; `hub.disconnect(match)` / `hub.count(match)`.
 - Server hub: `handle(req, res, { snapshot })` sends the current state to fresh clients and after `resync` (no ids).
