@@ -118,8 +118,7 @@ export class SseParser {
       case 'id':
         // Spec: ignore ids containing NUL.
         if (!value.includes('\0')) {
-          this.ownId = value;
-          this.handlers.onId?.(value);
+          this.ownId = value; // committed at dispatch, not here (an event cut mid-way must not advance the cursor)
         }
         break;
       case 'retry':
@@ -138,7 +137,8 @@ export class SseParser {
     this.dataSize = 0;
     this.eventType = '';
     this.ownId = undefined;
-    if (lines.length === 0) return; // no data → nothing to dispatch (id already recorded)
+    if (id !== undefined) this.handlers.onId?.(id); // spec: last-event-id buffer is set on dispatch
+    if (lines.length === 0) return; // no data → nothing to dispatch
     this.handlers.onEvent({ event, data: lines.join('\n'), id });
   }
 }

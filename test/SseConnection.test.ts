@@ -74,6 +74,20 @@ describe('SseConnection — happy path', () => {
     conn[Symbol.dispose]();
   });
 
+  it('a connection cut mid-event resumes from the last COMPLETE event id', async () => {
+    const s1 = sseResponse();
+    const s2 = sseResponse();
+    const { conn, f } = setup([s1, s2]);
+    conn.start();
+    await tick();
+    s1.push('id: 1\ndata: a\n\nid: 2\ndata: half');
+    s1.close();
+    await tick(1000);
+    expect(f.calls).toHaveLength(2);
+    expect(f.calls[1]!.headers.get('last-event-id')).toBe('1');
+    conn[Symbol.dispose]();
+  });
+
   it('seeds Last-Event-ID from options (leader handover)', async () => {
     const { conn, f } = setup([sseResponse()], { lastEventId: '99' });
     conn.start();

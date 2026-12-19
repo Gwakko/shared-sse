@@ -15,6 +15,32 @@ function parse(chunks: string[], max?: number) {
   return { events, retries, comments, ids, p };
 }
 
+describe('SseParser — id commit', () => {
+  it('does not report an id until its event is dispatched', () => {
+    const r = parse(['id: 5\n', 'data: x\n']);
+    expect(r.ids).toEqual([]);
+    r.p.feed('\n');
+    expect(r.ids).toEqual(['5']);
+    expect(r.events).toHaveLength(1);
+  });
+
+  it('an event cut off mid-way (reset) never advances the id', () => {
+    const r = parse(['id: 5\ndata: half']);
+    r.p.reset();
+    r.p.feed('data: next\n\n');
+    expect(r.ids).toEqual([]);
+    expect(r.events[0]!.id).toBeUndefined();
+  });
+
+  it('an id-only block still commits its id', () => {
+    expect(parse(['id: 9\n\n']).ids).toEqual(['9']);
+  });
+
+  it('ignores ids containing NUL', () => {
+    expect(parse(['id: a\0b\ndata: x\n\n']).ids).toEqual([]);
+  });
+});
+
 describe('SseParser', () => {
   it('parses a simple event', () => {
     expect(parse(['data: hi\n\n']).events).toEqual([{ event: 'message', data: 'hi', id: undefined }]);
