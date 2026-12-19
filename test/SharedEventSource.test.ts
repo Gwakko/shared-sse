@@ -1539,3 +1539,28 @@ describe('SharedEventSource — presence (tabCount / onTabsChange)', () => {
     expect(b.tabCount).toBe(1); // alone among counting tabs
   });
 });
+
+describe('SharedEventSource — on() with { throttle }', () => {
+  it('delivers the first event at once, then only the newest of each window; stops on unsubscribe', async () => {
+    const s = sseResponse();
+    const { sse } = tab([s]);
+    await sse.connect();
+    await until(() => expect(sse.connected).toBe(true));
+    const got: number[] = [];
+    const all: number[] = [];
+    const off = sse.on('p', (x) => got.push(x as number), { throttle: 100 });
+    sse.on('p', (x) => all.push(x as number));
+    let burst = '';
+    for (let i = 1; i <= 6; i++) burst += `event: p\nid: ${i}\ndata: ${i}\n\n`;
+    s.push(burst);
+    await until(() => expect(all).toHaveLength(6));
+    expect(got).toEqual([1]); // 2..5 were superseded, 6 is waiting for the window to end
+    await until(() => expect(got).toEqual([1, 6]));
+
+    s.push('event: p\nid: 7\ndata: 7\n\nevent: p\nid: 8\ndata: 8\n\n');
+    await until(() => expect(all).toHaveLength(8));
+    off(); // the pending newest must not fire after unsubscribe
+    await new Promise((r) => setTimeout(r, 200));
+    expect(got).toEqual([1, 6]);
+  });
+});

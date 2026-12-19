@@ -97,7 +97,7 @@ const sse = new SharedEventSource<Events>(url, options);
 | Member | |
 |---|---|
 | `await connect()` | join the tab group and take part in the election. Idempotent |
-| `on(event, fn, { signal? })` / `once` / `off` / `onAny(fn)` | typed event subscriptions (`{ signal }` unsubscribes when an `AbortSignal` aborts); `fn(data, meta)` with `meta = { event, id, lastEventId }`. `on`/`once`/`onAny` return an unsubscribe function |
+| `on(event, fn, { signal? })` / `once` / `off` / `onAny(fn)` | typed event subscriptions (`{ signal }` unsubscribes when an `AbortSignal` aborts; `{ throttle: ms }` on `on` / `onAny` delivers the first event at once and then only the newest of each window, for feeds that outpace the UI); `fn(data, meta)` with `meta = { event, id, lastEventId }`. `on`/`once`/`onAny` return an unsubscribe function |
 | `onBatch(event, fn, { interval?, maxSize?, signal? })` | handle bursts in one call: events are collected and delivered as `[{ data, meta }, …]` every `interval` ms (100) or at `maxSize` (100); the rest is flushed on unsubscribe or dispose. One render per burst instead of one per event |
 | `onStale(event, { after, signal? }, fn)` | `fn(true)` once no such event arrived for `after` ms, `fn(false)` when one arrives again; the clock starts at subscription (or the newest `latest()` event). For "data is stale" banners |
 | `latest(event)` | the newest `{ data, meta }` seen by this tab for that event name (or `undefined`): a synchronous "current value" for state-like events, e.g. `sse.latest('price')?.data`. Includes replayed history; at most 200 names are kept |

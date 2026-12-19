@@ -45,6 +45,12 @@ function validTopic(t: string): string {
 export interface ListenOptions {
   /** Unsubscribe when this signal aborts (immediately if it already has). */
   signal?: AbortSignal;
+  /**
+   * At most one call per this many ms: the first event goes through at once, then only the NEWEST one
+   * seen during the window is delivered when it ends (the ones in between are dropped). For feeds that
+   * outpace the UI (prices, cursors, progress). Use `onBatch` when you need every event. `on` / `onAny` only.
+   */
+  throttle?: number;
 }
 
 /** Options for `onBatch`. */
@@ -402,7 +408,7 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
   on(event: string, handler: (data: any, meta: EventMeta) => void, options?: ListenOptions): Unsubscribe;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   on(event: string, handler: (data: any, meta: EventMeta) => void, options?: ListenOptions): Unsubscribe {
-    return this.bindSignal(this.subs.on(event, handler), options?.signal);
+    return this.listen((h) => this.subs.on(event, h), handler, options);
   }
 
   once<K extends keyof TEvents & string>(event: K, handler: (data: TEvents[K], meta: EventMeta) => void, options?: ListenOptions): Unsubscribe;
@@ -499,6 +505,41 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
     };
     this.cleanups.push(stop);
     return this.bindSignal(stop, options.signal);
+  }
+
+  /** Subscribe `handler` through `attach`, applying `throttle` and `signal`. */
+  private listen(
+    attach: (h: (data: any, meta: EventMeta) => void) => Unsubscribe, // eslint-disable-line @typescript-eslint/no-explicit-any
+    handler: (data: any, meta: EventMeta) => void, // eslint-disable-line @typescript-eslint/no-explicit-any
+    options?: ListenOptions,
+  ): Unsubscribe {
+    const ms = options?.throttle;
+    if (!(ms && ms > 0)) return this.bindSignal(attach(handler), options?.signal);
+    let last = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let pending: [unknown, EventMeta] | undefined;
+    const off = attach((data, meta) => {
+      const wait = ms - (Date.now() - last);
+      if (wait <= 0 && !timer) {
+        last = Date.now();
+        handler(data, meta);
+        return;
+      }
+      pending = [data, meta]; // newest wins
+      timer ??= setTimeout(() => {
+        timer = undefined;
+        last = Date.now();
+        const p = pending;
+        pending = undefined;
+        if (p) handler(p[0], p[1]);
+      }, Math.max(0, wait));
+    });
+    return this.bindSignal(() => {
+      clearTimeout(timer);
+      timer = undefined;
+      pending = undefined;
+      off();
+    }, options?.signal);
   }
 
   private bindSignal(off: Unsubscribe, signal?: AbortSignal): Unsubscribe {
@@ -600,7 +641,7 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
 
   /** Every event, whatever its name. */
   onAny(handler: (data: unknown, meta: EventMeta) => void, options?: ListenOptions): Unsubscribe {
-    return this.bindSignal(this.subs.on(LIFECYCLE.ANY, handler), options?.signal);
+    return this.listen((h) => this.subs.on(LIFECYCLE.ANY, h), handler, options);
   }
 
   /**
