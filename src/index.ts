@@ -13,6 +13,7 @@ export { SseError } from './errors';
 export { safeJsonParse, resolveSafeUrl } from './utils/security';
 export { memoryStorage, noopStorage, webStorage, cookieStorage, prefixedStorage } from './storage';
 export { StateStore } from './persistence';
+export type { SharedWorkerLike } from './worker/protocol';
 
 export type { MetricName, MetricEvent, MetricsSnapshot } from './metrics';
 export type { SseErrorCode, SerializedSseError } from './errors';

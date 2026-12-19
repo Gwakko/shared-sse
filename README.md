@@ -31,12 +31,14 @@ The leader owns the stream. If it closes or dies, another tab takes over and **r
 - [Leader election: Web Locks vs BroadcastChannel](#leader-election-web-locks-vs-broadcastchannel)
 - [Topics (server-side filtering)](#topics-server-side-filtering)
 - [Proactive token refresh](#proactive-token-refresh)
+- [SharedWorker transport](#sharedworker-transport)
 - [Pausing in the background](#pausing-in-the-background)
 - [Notes & limits](#notes--limits)
   - [Server restarts that reuse ids](#server-restarts-that-reuse-ids)
   - [Reserved event names](#reserved-event-names)
 - [Development](#development)
 - [Ideas for further hardening (not implemented)](#ideas-for-further-hardening-not-implemented)
+
 
 
 
@@ -114,6 +116,8 @@ Errors are `SseError` with `code` (`http`, `auth`, `content-type`, `network`, `t
 | `parse` | `auto` | `auto` / `json` / `text` / `(data, event) => value` |
 | `dedupeWindow` | 256 | recent ids kept; 0 = off |
 | `resyncEvent` | `'resync'` | server event meaning "my ids restarted": resets the dedupe window and resume cursor (`false` = off) |
+| `worker` | – | run the connection in a SharedWorker, see [SharedWorker transport](#sharedworker-transport) |
+| `lastEventId` | – | seed the resume cursor (e.g. one you stored yourself) |
 | `election` | `auto` | `auto` = Web Locks if available, else BroadcastChannel · `locks` · `broadcast` |
 | `pauseWhenHidden` | off | ms all tabs must stay hidden before the stream is closed (try 30 000 – 300 000) |
 | `pageVisibility` | `document` | `{ hidden, onChange(fn) }` override for Electron / tests |
@@ -324,6 +328,29 @@ new SharedEventSource('/api/stream', {
 - A paused / closed stream is not woken up: the next start asks for a fresh token anyway.
 - The server must replay after `Last-Event-ID` (see the [Server checklist](#server-checklist)); events without ids can be lost across the reconnect.
 
+## SharedWorker transport
+
+Instead of electing a leader **tab**, let a [SharedWorker](https://developer.mozilla.org/docs/Web/API/SharedWorker) own the connection. Every tab is then a plain follower: no election, and closing *any* tab (even the one that opened the stream) never interrupts it.
+
+```ts
+// Vite: import the script as a URL (other bundlers: copy dist/worker.global.js to your static files)
+import workerUrl from '@gwakko/shared-sse/worker?url';
+
+const sse = new SharedEventSource('/api/stream', {
+  worker: workerUrl,                         // or: new SharedWorker(workerUrl, { name: 'sse' })
+  auth: () => getToken(),                    // still runs in your tab
+});
+```
+
+- The worker script is `@gwakko/shared-sse/worker` (`dist/worker.global.js`): one self-contained classic script, no `type: 'module'` needed.
+- **`auth()` / `headers()` stay in the tab.** The worker cannot call page functions, so it asks one open tab (a tab that stays silent for 5 s is presumed closed and the next is asked). The refresh-once-on-401 flow works the same.
+- `tabRole` is always `'follower'` and `onLeaderChange` never fires: nobody leads among the tabs.
+- The stream closes when the **last** tab leaves.
+- Everything else works unchanged: `topics`, `authenticate()`, `reconnect()`, `stream()`, metrics, persistence (tab side), `sync()`.
+- **Not supported with `worker`** (rejected at construction): `fetch`, a function `parse`, `tokenRefresh.expiresAt`, `pauseWhenHidden`, a non-string `body`.
+- **Fallback:** where `SharedWorker` does not exist (older Android Chrome, some webviews) and you passed a URL, the library logs a warning and uses the normal tab election, so the same code runs everywhere. If the worker script cannot be loaded or never answers, `onError` fires (`timeout`).
+- Trade-offs vs. tab election: Chrome does not keep pages with a SharedWorker in the bfcache, and the worker's `fetch` shows up in DevTools under the worker, not the page.
+
 ## Pausing in the background
 
 ```ts
@@ -371,4 +398,4 @@ See [`CHANGELOG.md`](CHANGELOG.md) for release notes.
 
 ## Ideas for further hardening (not implemented)
 
-SharedWorker transport, more browsers in e2e (Firefox, WebKit), bfcache and `pauseWhenHidden` scenarios.
+more browsers in e2e (Firefox, WebKit), bfcache and `pauseWhenHidden` scenarios.

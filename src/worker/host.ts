@@ -1,0 +1,160 @@
+import { SharedEventSource } from '../SharedEventSource';
+import { SseError } from '../errors';
+import type { SharedEventSourceOptions } from '../types';
+import type { FromWorker, PortLike, ToWorker, WorkerInit, WorkerOptions } from './protocol';
+
+const CALL_TIMEOUT_MS = 5000;
+const KEYS: (keyof WorkerOptions)[] = [
+  'method', 'body', 'credentials', 'reconnect', 'reconnectBaseDelay', 'reconnectMaxDelay', 'reconnectMaxRetries',
+  'minUptime', 'heartbeatTimeout', 'maxEventSize', 'authScheme', 'allowInsecure', 'parse', 'dedupeWindow',
+  'resyncEvent', 'topicsParam', 'debug', 'tokenRefresh',
+];
+
+interface Group {
+  core: SharedEventSource;
+  ports: Map<string, PortLike>;
+  ready: Promise<void>;
+}
+
+interface Pending {
+  resolve(v: unknown): void;
+  reject(e: unknown): void;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+/**
+ * The worker side. One SharedEventSource "core" per stream (channel) that is the permanent
+ * leader: it owns the connection and fans events out to the tabs over the same BroadcastChannel
+ * the tabs already use. Tabs reach it through MessagePorts only to hand over options, and to
+ * answer `auth()` / `headers()` calls (those functions cannot live in a worker).
+ */
+export function createWorkerHost(deps: { fetch?: typeof fetch; callTimeoutMs?: number } = {}) {
+  const groups = new Map<string, Group>();
+  const pending = new Map<string, Pending>();
+  let seq = 0;
+
+  function ask(port: PortLike, kind: 'auth' | 'headers', ctx: { refresh: boolean }): Promise<unknown> {
+    const id = `c${++seq}`;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        pending.delete(id);
+        reject(new TimeoutError());
+      }, deps.callTimeoutMs ?? CALL_TIMEOUT_MS);
+      pending.set(id, { resolve, reject, timer });
+      const msg: FromWorker = { t: 'call', id, kind, ctx };
+      try {
+        port.postMessage(msg);
+      } catch (e) {
+        clearTimeout(timer);
+        pending.delete(id);
+        reject(new TimeoutError());
+      }
+    });
+  }
+
+  /** Ask ONE tab; a tab that stays silent is presumed gone and the next one is tried. */
+  async function call(group: Group, kind: 'auth' | 'headers', ctx: { refresh: boolean }): Promise<unknown> {
+    const tried = new Set<string>();
+    for (;;) {
+      // Re-read the ports every round: a tab may have joined while an earlier one timed out.
+      const next = [...group.ports].find(([id]) => !tried.has(id));
+      if (!next) break;
+      const [tabId, port] = next;
+      tried.add(tabId);
+      try {
+        return await ask(port, kind, ctx);
+      } catch (e) {
+        if (!(e instanceof TimeoutError)) throw e; // the tab's own callback failed: that is the answer
+        group.ports.delete(tabId);
+      }
+    }
+    throw new SseError('auth', 'No open tab could provide credentials');
+  }
+
+  function init(port: PortLike, m: WorkerInit): void {
+    let group = groups.get(m.key);
+    if (!group) {
+      const ports = new Map<string, PortLike>();
+      const g = { ports } as Group;
+      const opts: SharedEventSourceOptions = {};
+      for (const k of KEYS) if (m.opts?.[k] !== undefined) (opts as Record<string, unknown>)[k] = m.opts[k];
+      Object.assign(opts, {
+        channelName: m.key,
+        election: 'worker-core',
+        fetch: deps.fetch,
+        lastEventId: typeof m.lastEventId === 'string' ? m.lastEventId : undefined,
+        topics: m.topics ? [] : undefined,
+        auth: m.hasAuth ? (ctx: { refresh: boolean }) => call(g, 'auth', ctx) : undefined,
+        headers: m.hasHeaders ? (ctx: { refresh: boolean }) => call(g, 'headers', ctx) : undefined,
+      });
+      g.core = new SharedEventSource(m.url, opts);
+      ports.set(m.tabId, port); // before connect(): the first request may already need a tab
+      if (typeof m.token === 'string' && m.token) g.core.authenticate(m.token);
+      g.ready = g.core.connect();
+      groups.set(m.key, g);
+      group = g;
+    }
+    group.ports.set(m.tabId, port);
+    const g = group;
+    void g.ready.then(
+      () => port.postMessage({ t: 'ready', key: m.key } satisfies FromWorker),
+      () => port.postMessage({ t: 'ready', key: m.key } satisfies FromWorker),
+    );
+  }
+
+  function bye(tabId: string): void {
+    for (const [key, g] of groups) {
+      if (!g.ports.delete(tabId)) continue;
+      if (g.ports.size === 0) {
+        g.core.disconnect(); // nobody is listening: close the stream
+        groups.delete(key);
+      }
+    }
+  }
+
+  function handle(port: PortLike, data: unknown): void {
+    if (typeof data !== 'object' || data === null) return;
+    const m = data as ToWorker;
+    switch (m.t) {
+      case 'init':
+        if (typeof m.key === 'string' && m.key.length <= 256 && typeof m.url === 'string' && typeof m.tabId === 'string') {
+          try {
+            init(port, m);
+          } catch (e) {
+            port.postMessage({ t: 'ready', key: m.key } satisfies FromWorker); // the tab surfaces the error through the bus
+            throw e;
+          }
+        }
+        break;
+      case 'bye':
+        if (typeof m.tabId === 'string') bye(m.tabId);
+        break;
+      case 'reply': {
+        const p = typeof m.id === 'string' ? pending.get(m.id) : undefined;
+        if (!p) return;
+        pending.delete(m.id);
+        clearTimeout(p.timer);
+        if (m.ok) p.resolve(m.value);
+        else p.reject(new SseError('auth', typeof m.error === 'string' ? m.error : 'credential callback failed'));
+        break;
+      }
+    }
+  }
+
+  return {
+    /** Wire up a tab's port (call from `onconnect`). */
+    connect(port: PortLike): void {
+      port.onmessage = (e) => handle(port, e.data);
+      port.start?.();
+    },
+    /** For tests / shutdown. */
+    dispose(): void {
+      for (const g of groups.values()) g.core.disconnect();
+      groups.clear();
+      for (const p of pending.values()) clearTimeout(p.timer);
+      pending.clear();
+    },
+  };
+}
+
+class TimeoutError extends Error {}

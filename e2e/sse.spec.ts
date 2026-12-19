@@ -93,3 +93,56 @@ test('topics: the stream carries only the union of what the tabs asked for', asy
   for (const t of [a, b]) await expect.poll(() => events(t, ['gamma'])).toContain(`gamma:${ig}`);
   await ctx.close();
 });
+
+test.describe('SharedWorker transport (real SharedWorker)', () => {
+  test('three tabs share ONE connection owned by the worker; nobody leads among tabs', async ({ browser }) => {
+    const ctx = await browser.newContext();
+    const tabs = [await openTab(ctx, { worker: '1' }), await openTab(ctx, { worker: '1' }), await openTab(ctx, { worker: '1' })];
+    for (const t of tabs) await connected(t);
+    await expect.poll(clients).toBe(1);
+    expect(await Promise.all(tabs.map(role))).toEqual(['follower', 'follower', 'follower']);
+    const id = await publish('w', 'x');
+    for (const t of tabs) await expect.poll(() => events(t, ['w'])).toEqual([`w:${id}`]);
+    await ctx.close();
+  });
+
+  test('closing tabs — including the first — never interrupts the stream (no handover gap)', async ({ browser }) => {
+    const ctx = await browser.newContext();
+    const [a, b, c] = [await openTab(ctx, { worker: '1' }), await openTab(ctx, { worker: '1' }), await openTab(ctx, { worker: '1' })];
+    for (const t of [a, b, c]) await connected(t);
+    const ids = [await publish('w')];
+    await a.close();
+    ids.push(await publish('w'));
+    await b.close();
+    ids.push(await publish('w'));
+    await expect.poll(() => events(c, ['w'])).toEqual(ids.map((i) => `w:${i}`));
+    await expect.poll(clients).toBe(1);
+    expect(await c.evaluate(() => (window as any).states.filter((s: string) => s === 'reconnecting' || s === 'connecting').length)).toBeLessThanOrEqual(1);
+    await ctx.close();
+  });
+
+  test('the server connection closes after the last tab goes away', async ({ browser }) => {
+    const ctx = await browser.newContext();
+    const a = await openTab(ctx, { worker: '1' });
+    await connected(a);
+    await expect.poll(clients).toBe(1);
+    await a.close();
+    await expect.poll(clients, { timeout: 10_000 }).toBe(0);
+    await ctx.close();
+  });
+
+  test('topics work through the worker too', async ({ browser }) => {
+    const ctx = await browser.newContext();
+    const a = await openTab(ctx, { worker: '1', topics: 'alpha' });
+    const b = await openTab(ctx, { worker: '1', topics: 'beta' });
+    await connected(a);
+    await connected(b);
+    await a.waitForTimeout(400);
+    await connected(a);
+    const ia = await publish('alpha');
+    await publish('gamma');
+    const ib = await publish('beta');
+    for (const t of [a, b]) await expect.poll(() => events(t)).toEqual([`alpha:${ia}`, `beta:${ib}`]);
+    await ctx.close();
+  });
+});

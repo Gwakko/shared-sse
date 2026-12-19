@@ -4,6 +4,7 @@ import type { StorageProvider } from './storage';
 
 export type Unsubscribe = () => void;
 import type { MetricEvent } from './metrics';
+import type { SharedWorkerLike } from './worker/protocol';
 
 export type TabRole = 'leader' | 'follower';
 export type EventMap = Record<string, unknown>;
@@ -112,7 +113,7 @@ export interface TokenRefreshOptions {
 }
 
 export interface SharedEventSourceOptions<TEvents extends EventMap = EventMap>
-  extends Omit<SseConnectionOptions, 'headers' | 'lastEventId' | 'retryAuthOnce' | 'logger'> {
+  extends Omit<SseConnectionOptions, 'headers' | 'retryAuthOnce' | 'logger'> {
   /** Extra headers (static or resolver). `Authorization` is added from `auth`. */
   headers?: HeadersInit | HeadersResolver;
   /**
@@ -124,6 +125,15 @@ export interface SharedEventSourceOptions<TEvents extends EventMap = EventMap>
   auth?: (ctx: { refresh: boolean }) => string | null | undefined | Promise<string | null | undefined>;
   /** Default `Bearer`. */
   authScheme?: string;
+  /**
+   * Run the connection in a SharedWorker instead of electing a leader tab: the worker owns the
+   * stream and every tab is a plain follower (no election, no handover when a tab closes).
+   * Pass the worker script URL (`dist/worker.global.js`) or a `new SharedWorker(...)` you created.
+   * Falls back to the normal election when `SharedWorker` is unavailable. Not supported with this
+   * option: `fetch`, a function `parse`, `tokenRefresh.expiresAt`, `pauseWhenHidden`, non-string `body`.
+   * `auth` / `headers` callbacks keep running in your tabs (the worker asks one of them).
+   */
+  worker?: SharedWorkerLike | string | URL;
   /**
    * Server-side filtering: the event names (topics) this tab wants. The leader asks the
    * server for the UNION over all tabs (`?topics=a,b`), so a stream carries only what some tab
@@ -171,7 +181,7 @@ export interface SharedEventSourceOptions<TEvents extends EventMap = EventMap>
    * Web Locks releases leadership automatically when a tab crashes or is
    * killed, with no heartbeat timers (which browsers throttle in background tabs).
    */
-  election?: 'auto' | 'locks' | 'broadcast';
+  election?: 'auto' | 'locks' | 'broadcast' | 'worker-core' | 'worker-tab'; // the last two are set internally by `worker`
   /** Inject a LockManager (tests / polyfills). Defaults to `navigator.locks`. */
   locks?: LockManager;
   /**

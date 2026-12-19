@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+- **SharedWorker transport:** option `worker` — a SharedWorker owns the stream, tabs are plain followers (no election, no handover). `auth()` / `headers()` keep running in the tabs; falls back to tab election where `SharedWorker` is missing. New export `@gwakko/shared-sse/worker` (`dist/worker.global.js`).
+- Option `lastEventId` seeds the group resume cursor.
 - Tests: Playwright e2e suite in a real browser (`npm run test:e2e`): one connection for 3 tabs, leader handover (Web Locks and BroadcastChannel), reload resume from `sessionStorage`, topics.
 
 ## 0.3.0

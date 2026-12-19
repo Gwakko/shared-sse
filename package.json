@@ -21,7 +21,8 @@
       "types": "./dist/adapters/vue/index.d.ts",
       "import": "./dist/vue.js",
       "require": "./dist/vue.cjs"
-    }
+    },
+    "./worker": "./dist/worker.global.js"
   },
   "files": [
     "dist",
@@ -31,7 +32,7 @@
     "LICENSE"
   ],
   "scripts": {
-    "build": "tsup && tsc -p tsconfig.build.json",
+    "build": "tsup && tsup --config tsup.worker.config.ts && tsc -p tsconfig.build.json",
     "test": "vitest run",
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit",

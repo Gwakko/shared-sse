@@ -10,6 +10,8 @@ import { SubscriptionManager } from './SubscriptionManager';
 import { SseError, type SerializedSseError } from './errors';
 import { BUS, CHANNEL_PREFIX, LIFECYCLE, SSE_DEFAULTS, busVisReply } from './constants';
 import { jwtExpiry } from './utils/security';
+import { StaticCoordinator } from './StaticCoordinator';
+import type { FromWorker, PortLike, SharedWorkerLike, ToWorker, WorkerOptions } from './worker/protocol';
 import { Metrics, type MetricsSnapshot } from './metrics';
 import { RecentIds, hash, resolveSafeUrl, safeJsonParse } from './utils/security';
 import type {
@@ -36,6 +38,9 @@ function validTopic(t: string): string {
   }
   return t;
 }
+
+/** How long connect() waits for the worker to take over the stream. */
+const WORKER_READY_TIMEOUT_MS = 3000;
 
 const NOOP_LOGGER: Logger = { debug() {}, info() {}, warn() {}, error() {} };
 
@@ -101,6 +106,10 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
   private readonly cleanups: Unsubscribe[] = [];
   private readonly dom = new AbortController();
 
+  /** Tab side of the SharedWorker transport (null = ordinary leader election). */
+  private workerPort: PortLike | null = null;
+  private readonly channelName: string;
+  private workerReady: (() => void) | null = null;
   private conn: SseConnection | null = null;
   private connCleanups: Unsubscribe[] = [];
   private disposed = false;
@@ -128,12 +137,15 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
     }
     this.seen = new RecentIds(options.dedupeWindow ?? SSE_DEFAULTS.DEDUPE_WINDOW);
     this.lastAuth = !!options.auth;
+    this._lastEventId = options.lastEventId || undefined;
     this.store = options.storage ? new StateStore(options.storage, this.url, options.persist, this.log) : null;
 
     // Channel scoped per endpoint — two different streams on one origin must
     // not share an election.
     const channel = options.channelName ?? `${CHANNEL_PREFIX}:${hash(this.url)}`;
+    this.channelName = channel;
     this.bus = new MessageBus(channel, this.tabId);
+    this.workerPort = this.setupWorker(channel);
     this.coordinator = this.createCoordinator(channel);
     this.vis = options.pageVisibility ?? defaultVisibility();
     this.pauseMs = options.pauseWhenHidden !== undefined && this.vis ? Math.max(0, options.pauseWhenHidden) : undefined;
@@ -252,6 +264,8 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
   async connect(): Promise<void> {
     if (this.disposed) return;
     await this.restore(); // BEFORE the election, so a new leader's first request already resumes
+    if (this.disposed) return;
+    if (this.workerPort) await this.initWorker();
     if (this.disposed) return;
     this.bus.publish(BUS.HELLO, { from: this.tabId });
     if (this.topicsEnabled) this.announceTopics();
@@ -706,7 +720,8 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
         this.subs.emit(LIFECYCLE.ERROR, this.lastErrorFromBus);
         break;
       case 'leader':
-        this.subs.emit(LIFECYCLE.LEADER, m.isLeader);
+        if (!this.workerPort) this.subs.emit(LIFECYCLE.LEADER, m.isLeader); // with a worker nobody "leads" among the tabs
+        break;
         break;
     }
   }
@@ -742,10 +757,126 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
     }
   }
 
+  // ─── SharedWorker transport (tab side) ────────────────────────────────────
+
+  /** Create/attach the worker; `null` means "use the normal election" (not requested or unavailable). */
+  private setupWorker(channel: string): PortLike | null {
+    const w = this.options.worker;
+    if (!w) return null;
+    if (typeof w !== 'object' || w instanceof URL) {
+      if (typeof SharedWorker === 'undefined') {
+        this.log.warn('[SharedSSE] SharedWorker is not available, using tab election');
+        return null;
+      }
+    }
+    const o = this.options;
+    const bad =
+      (o.fetch && 'fetch') ||
+      (typeof o.parse === 'function' && 'a function `parse`') ||
+      (o.tokenRefresh?.expiresAt && 'tokenRefresh.expiresAt') ||
+      (o.pauseWhenHidden !== undefined && 'pauseWhenHidden') ||
+      (o.body !== undefined && o.body !== null && typeof o.body !== 'string' && 'a non-string `body`');
+    if (bad) throw new SseError('protocol', `${bad} is not supported together with the \`worker\` option`);
+    let sw: SharedWorkerLike;
+    try {
+      if (typeof w === 'object' && !(w instanceof URL)) sw = w;
+      else sw = new SharedWorker(String(w), { name: `${CHANNEL_PREFIX}:${channel}` }) as unknown as SharedWorkerLike;
+    } catch (e) {
+      this.log.warn('[SharedSSE] worker unavailable, using tab election:', (e as Error).message);
+      return null;
+    }
+    sw.onerror = (ev) => {
+      this.log.error('[SharedSSE] worker error', ev);
+      this.onLifecycle({ type: 'error', error: new SseError('protocol', 'The SharedWorker failed to load or crashed').toJSON() });
+    };
+    sw.port.onmessage = (e) => void this.onWorkerMessage(e.data as FromWorker);
+    sw.port.start?.();
+    return sw.port;
+  }
+
+  private postToWorker(m: ToWorker): void {
+    try {
+      this.workerPort?.postMessage(m);
+    } catch (e) {
+      this.log.warn('[SharedSSE] could not reach the worker', (e as Error).message);
+    }
+  }
+
+  /** Hand the worker everything it needs, and wait (bounded) until it owns the stream. */
+  private async initWorker(): Promise<void> {
+    const o = this.options;
+    const opts: WorkerOptions = {
+      method: o.method,
+      body: typeof o.body === 'string' ? o.body : undefined,
+      credentials: o.credentials,
+      reconnect: o.reconnect,
+      reconnectBaseDelay: o.reconnectBaseDelay,
+      reconnectMaxDelay: o.reconnectMaxDelay,
+      reconnectMaxRetries: Number.isFinite(o.reconnectMaxRetries ?? 0) ? o.reconnectMaxRetries : undefined,
+      minUptime: o.minUptime,
+      heartbeatTimeout: o.heartbeatTimeout,
+      maxEventSize: o.maxEventSize,
+      authScheme: o.authScheme,
+      allowInsecure: o.allowInsecure,
+      parse: typeof o.parse === 'string' ? o.parse : undefined,
+      dedupeWindow: o.dedupeWindow,
+      resyncEvent: o.resyncEvent,
+      topicsParam: o.topicsParam,
+      debug: o.debug,
+      tokenRefresh: o.tokenRefresh ? { leadTime: o.tokenRefresh.leadTime, minInterval: o.tokenRefresh.minInterval } : undefined,
+    };
+    const ready = new Promise<boolean>((resolve) => {
+      const timer = setTimeout(() => resolve(false), WORKER_READY_TIMEOUT_MS);
+      this.workerReady = () => {
+        clearTimeout(timer);
+        resolve(true);
+      };
+    });
+    this.postToWorker({
+      t: 'init',
+      tabId: this.tabId,
+      key: this.channelName,
+      url: this.url,
+      opts,
+      lastEventId: this._lastEventId,
+      token: typeof this.runtimeToken === 'string' ? this.runtimeToken : undefined,
+      topics: this.topicsEnabled,
+      hasAuth: !!o.auth,
+      hasHeaders: !!o.headers,
+    });
+    if (!(await ready) && !this.disposed) {
+      this.onLifecycle({ type: 'error', error: new SseError('timeout', 'The SharedWorker did not answer; is the worker script URL correct?').toJSON() });
+    }
+  }
+
+  private async onWorkerMessage(m: FromWorker): Promise<void> {
+    if (!m || typeof m !== 'object') return;
+    if (m.t === 'ready') {
+      this.workerReady?.();
+      return;
+    }
+    if (m.t !== 'call') return;
+    try {
+      const ctx = { refresh: !!m.ctx?.refresh };
+      let value: unknown;
+      if (m.kind === 'auth') value = await this.options.auth?.(ctx);
+      else {
+        const src = this.options.headers;
+        const h = new Headers(typeof src === 'function' ? await src(ctx) : src);
+        value = [...h.entries()]; // Headers cannot be structured-cloned; entries can
+      }
+      this.postToWorker({ t: 'reply', id: m.id, ok: true, value });
+    } catch (e) {
+      this.postToWorker({ t: 'reply', id: m.id, ok: false, error: (e as Error)?.message ?? String(e) });
+    }
+  }
+
   // ─── coordinator selection ────────────────────────────────────────────────
 
   private createCoordinator(channel: string): Coordinator {
-    const mode = this.options.election ?? 'auto';
+    const mode = this.workerPort ? 'worker-tab' : (this.options.election ?? 'auto');
+    if (mode === 'worker-core') return new StaticCoordinator(true);
+    if (mode === 'worker-tab') return new StaticCoordinator(false);
     const locks = this.options.locks ?? (typeof navigator !== 'undefined' ? navigator.locks : undefined);
     if (mode === 'locks' && !locks) {
       throw new SseError('protocol', 'election:"locks" requires the Web Locks API (secure context)');
@@ -881,6 +1012,11 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
     if (this.vis) this.bus.publish(BUS.VISIBILITY, { visible: false });
     if (this.topicsEnabled) this.bus.publish(BUS.TOPICS, { from: this.tabId, topics: null });
     this.store?.dispose();
+    if (this.workerPort) {
+      this.postToWorker({ t: 'bye', tabId: this.tabId });
+      this.workerPort.onmessage = null;
+      this.workerPort.close?.();
+    }
     this.disposed = true;
     this.dom.abort();
     this.teardownConnection();
