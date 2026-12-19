@@ -2,10 +2,10 @@
 # Runs examples/smoke.mjs against the Node, Go, PHP and Node-hub (library) reference servers (needs node, go, php+pdo_sqlite and a built dist/).
 set -u
 cd "$(dirname "$0")/.."
-export KEEPALIVE_MS=500 TICK_MS=0 BUFFER_SIZE=20 ALLOWED_ORIGIN=http://localhost:8080 ORIGIN=http://localhost:8080
+export LAST_EVENT_ID_PARAM=lastEventId KEEPALIVE_MS=500 TICK_MS=0 BUFFER_SIZE=20 ALLOWED_ORIGIN=http://localhost:8080 ORIGIN=http://localhost:8080
 TMP="$(mktemp -d)"
 pids=()
-cleanup() { for p in "${pids[@]:-}"; do kill "$p" 2>/dev/null; done; rm -rf "$TMP"; }
+cleanup() { for p in "${pids[@]:-}"; do kill "$p" 2>/dev/null; done; pkill -f 'php -S 127.0.0.1:3002' 2>/dev/null; # php -S workers outlive their parent rm -rf "$TMP"; }
 trap cleanup EXIT
 
 PORT=3000 node examples/node/server.mjs >"$TMP/node.log" 2>&1 & pids+=($!)

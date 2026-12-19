@@ -19,6 +19,7 @@ const hub = createSseHub({
   keepAliveMs: Number(env.KEEPALIVE_MS ?? 15_000),
   retryMs: Number(env.RETRY_MS ?? 3000),
   maxClients: Number(env.MAX_CLIENTS ?? 1000),
+  lastEventIdParam: env.LAST_EVENT_ID_PARAM || undefined,
 });
 
 const digest = (s) => createHash('sha256').update(s).digest();

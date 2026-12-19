@@ -137,10 +137,11 @@ func publishRoute(h *ssehub.Hub) http.HandlerFunc {
 
 func main() {
 	h := ssehub.New(ssehub.Options{
-		BufferSize: bufferSize,
-		KeepAlive:  keepAlive,
-		RetryMS:    retryMS,
-		MaxClients: maxClients,
+		BufferSize:       bufferSize,
+		KeepAlive:        keepAlive,
+		RetryMS:          retryMS,
+		MaxClients:       maxClients,
+		LastEventIDParam: envStr("LAST_EVENT_ID_PARAM", ""),
 	})
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /stream", func(w http.ResponseWriter, r *http.Request) {

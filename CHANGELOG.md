@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+- Reference servers (Node, Go, PHP) read the resume cursor from a query parameter via `LAST_EVENT_ID_PARAM`; the contract test (`smoke.mjs`) checks it with a header-less request on all four servers.
+
 ## 0.17.0
 - **`lastEventIdParam`:** also send the resume cursor in the query string (for proxies that strip `Last-Event-ID`); the Node and Go hubs accept it.
 - `npm run size`: gzip size per built entry against a budget, checked in CI (core ≈ 17.7 KB gzip).

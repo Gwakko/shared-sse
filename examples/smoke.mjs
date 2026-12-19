@@ -107,6 +107,28 @@ await sleep(150);
 ok(resumed.filter((m) => m.event === 'smoke').length === 3, 'no extra replays after catch-up');
 conn2[Symbol.dispose]();
 
+// 4b ── resume cursor in the query string (only when the server was started with LAST_EVENT_ID_PARAM)
+if (process.env.LAST_EVENT_ID_PARAM) {
+  console.log('lastEventIdParam');
+  const a = await (await publish('param', { n: 1 })).json();
+  await publish('param', { n: 2 });
+  // Raw request: no Last-Event-ID header, so only the query parameter can carry the cursor.
+  const ac = new AbortController();
+  const res = await fetch(`${base}/stream?${process.env.LAST_EVENT_ID_PARAM}=${a.id}`, { headers: auth, signal: ac.signal });
+  let text = '';
+  const reader = res.body.getReader();
+  const dec = new TextDecoder();
+  const t0 = Date.now();
+  while (!/event: param[\s\S]*\n\n/.test(text) && Date.now() - t0 < 3000) {
+    const { value, done } = await Promise.race([reader.read(), sleep(3000).then(() => ({ done: true }))]);
+    if (done) break;
+    text += dec.decode(value);
+  }
+  ac.abort();
+  ok(/event: param/.test(text), 'cursor sent only as a query parameter is honoured', text.slice(0, 80));
+  ok(!text.includes('"n":1') && text.includes('"n":2'), 'replays only what follows the cursor', text.replace(/\n/g, ' ').slice(0, 120));
+}
+
 // 5 ── resync paths
 console.log('resync');
 {

@@ -13,7 +13,8 @@ declare(strict_types=1);
  * !! RoadRunner or a push gateway (Mercure, Centrifugo).
  *
  * Env: SSE_TOKEN, ALLOWED_ORIGIN, KEEPALIVE_MS, MAX_CLIENTS, BUFFER_SIZE, RETRY_MS,
- *      POLL_MS, MAX_LIFETIME (seconds a stream lives before a clean close), DB_PATH
+ *      POLL_MS, MAX_LIFETIME (seconds a stream lives before a clean close), DB_PATH,
+ *      LAST_EVENT_ID_PARAM (query parameter that carries the resume cursor, for clients using `lastEventIdParam`)
  */
 
 require __DIR__ . '/lib.php';
@@ -142,7 +143,12 @@ function stream(): never
     });
 
     // Last-Event-ID: digits only; anything else is a fresh client.
+    // The header wins; the query parameter (opt-in) is for proxies that strip it.
     $hdr = $_SERVER['HTTP_LAST_EVENT_ID'] ?? '';
+    $param = cfg('LAST_EVENT_ID_PARAM', '');
+    if ($hdr === '' && $param !== '' && isset($_GET[$param]) && is_string($_GET[$param])) {
+        $hdr = $_GET[$param];
+    }
     $last = preg_match('/^\d{1,15}$/', $hdr) ? (int) $hdr : null;
 
     $latest = latestId();

@@ -123,7 +123,9 @@ function stream(req, res, url) {
 
   // Replay. JS is single-threaded, so "snapshot + subscribe" below is atomic:
   // no event can slip between the replay and the live feed.
-  const raw = req.headers['last-event-id'];
+  // Header wins; LAST_EVENT_ID_PARAM (opt-in) reads the cursor from the query string instead (clients using `lastEventIdParam`).
+  const cursorParam = process.env.LAST_EVENT_ID_PARAM;
+  const raw = req.headers['last-event-id'] ?? (cursorParam ? new URL(req.url, 'http://x').searchParams.get(cursorParam) : undefined);
   const last = typeof raw === 'string' && /^\d{1,15}$/.test(raw) ? Number(raw) : null; // garbage → treated as fresh
   if (last !== null) {
     const oldest = log.length ? log[0].id : nextId;
