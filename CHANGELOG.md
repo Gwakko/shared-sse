@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+- **`lastEventIdParam`:** also send the resume cursor in the query string (for proxies that strip `Last-Event-ID`); the Node and Go hubs accept it.
+
 ## 0.16.0
 - **Go server library** (`server-go/`, package `ssehub`): the server half of the contract for Go — replay, `resync`, topics, tags (`PublishTo` / `Disconnect`), caps, slow-client eviction, `Stats`, `Retain`, `Snapshot`, `OnConnect` / `OnDisconnect`. The Go reference server now uses it.
 

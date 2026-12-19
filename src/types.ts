@@ -113,6 +113,12 @@ export interface SseConnectionOptions {
    * rebalance onto new instances. Resumes from `Last-Event-ID`; not counted as a failure. Default 0 (off).
    */
   maxStreamAge?: number;
+  /**
+   * Also send the resume cursor as a query parameter with this name (`?lastEventId=42`), in addition to the
+   * `Last-Event-ID` header — for proxies, WAFs and gateways that strip or reject the header. The server must read
+   * it (the library's hubs do with `lastEventIdParam`). Default: header only.
+   */
+  lastEventIdParam?: string;
   /** Max size of one line/event (default 1 MiB). */
   maxEventSize?: number;
   /** Treat 401/403 as "refresh once, then fail" (needs a headers resolver). */

@@ -12,6 +12,7 @@ export interface WorkerOptions {
   minUptime?: number;
   heartbeatTimeout?: number;
   maxStreamAge?: number;
+  lastEventIdParam?: string;
   maxEventSize?: number;
   authScheme?: string;
   allowInsecure?: boolean;

@@ -315,7 +315,7 @@ export class SseConnection implements Disposable {
 
       let res: Response;
       try {
-        res = await doFetch(typeof this.url === 'function' ? this.url() : this.url, {
+        res = await doFetch(this.withCursor(typeof this.url === 'function' ? this.url() : this.url), {
           method: this.opts.method,
           headers,
           body: this.options.body ?? undefined,
@@ -441,6 +441,16 @@ export class SseConnection implements Disposable {
       if (this.abort === ac) this.abort = null;
       ac.abort(); // release the socket if we exit early
     }
+  }
+
+  /** `lastEventIdParam`: also put the cursor in the query string, for proxies that strip `Last-Event-ID`. */
+  private withCursor(url: string): string {
+    const param = this.options.lastEventIdParam;
+    if (!param || !this._lastEventId) return url;
+    const hash = url.indexOf('#');
+    const base = hash < 0 ? url : url.slice(0, hash);
+    const tail = hash < 0 ? '' : url.slice(hash);
+    return `${base}${base.includes('?') ? '&' : '?'}${encodeURIComponent(param)}=${encodeURIComponent(this._lastEventId)}${tail}`;
   }
 
   private async buildHeaders(refresh: boolean): Promise<Headers> {

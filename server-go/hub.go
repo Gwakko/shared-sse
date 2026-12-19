@@ -39,6 +39,10 @@ type Options struct {
 	ClientQueue  int           // events a client may lag behind before it is dropped (256)
 	WriteTimeout time.Duration // per-write deadline, so a dead peer cannot pin a goroutine (10s)
 
+	// LastEventIDParam also accepts the resume cursor from this query parameter when the Last-Event-ID
+	// header is absent (pairs with the client's `lastEventIdParam`). Empty = header only.
+	LastEventIDParam string
+
 	// Retain keeps the newest event of these names ("*" = every name) and sends it, without an id, to a
 	// stream that has no valid cursor (a fresh client, or after `resync`) — like MQTT retained messages.
 	// It respects the stream's topics and PublishTo's audience.
@@ -296,7 +300,11 @@ func (h *Hub) ServeStream(w http.ResponseWriter, r *http.Request, so StreamOptio
 		}
 	}
 	var last *uint64
-	if v := r.Header.Get("Last-Event-ID"); digits.MatchString(v) { // garbage → treated as a fresh client
+	v := r.Header.Get("Last-Event-ID")
+	if v == "" && h.opt.LastEventIDParam != "" {
+		v = r.URL.Query().Get(h.opt.LastEventIDParam)
+	}
+	if digits.MatchString(v) { // garbage → treated as a fresh client
 		n, _ := strconv.ParseUint(v, 10, 64)
 		last = &n
 	}

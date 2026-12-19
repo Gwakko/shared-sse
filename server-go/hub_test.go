@@ -278,3 +278,28 @@ func TestHooksAndStats(t *testing.T) {
 		t.Fatalf("stats %+v", s)
 	}
 }
+
+func TestLastEventIDFromQueryParam(t *testing.T) {
+	h := New(Options{LastEventIDParam: "lastEventId"})
+	srv := serve(t, h, "u")
+	h.Publish("m", 1)
+	h.Publish("m", 2)
+	out := read(t, get(t, srv.URL+"?lastEventId=1", ""), "data: 2")
+	if strings.Contains(out, "id: 1\n") || !strings.Contains(out, "id: 2") {
+		t.Fatalf("replay from query param wrong: %q", out)
+	}
+	// the header wins when both are present
+	if out := read(t, get(t, srv.URL+"?lastEventId=0", "1"), "data: 2"); strings.Contains(out, "id: 1\n") {
+		t.Fatalf("header should win: %q", out)
+	}
+	// without the option the parameter is ignored
+	h2 := New(Options{})
+	srv2 := serve(t, h2, "u")
+	h2.Publish("m", 1)
+	h2.Publish("m", 2)
+	resp := get(t, srv2.URL+"?lastEventId=1", "")
+	h2.Publish("m", 3)
+	if out := read(t, resp, "data: 3"); strings.Contains(out, "data: 2") {
+		t.Fatalf("param must be ignored by default: %q", out)
+	}
+}

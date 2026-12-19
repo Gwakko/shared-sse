@@ -364,3 +364,30 @@ describe('server hub — retain', () => {
     await until(() => expect(c.got.map((m) => m.event)).toEqual(['a', 'b']));
   });
 });
+
+describe('lastEventIdParam (client + Node hub)', () => {
+  it('resumes from a query parameter when the header cannot be used', async () => {
+    const url = await start({ lastEventIdParam: 'lastEventId' });
+    hub.publish('m', 1);
+    hub.publish('m', 2);
+    hub.publish('m', 3);
+    // the client sends the cursor in the URL as well as in the header
+    const seen: string[] = [];
+    const a = client(url, { lastEventId: '1', lastEventIdParam: 'lastEventId', fetch: ((u: string, init: RequestInit) => {
+      seen.push(String(u));
+      const h = new Headers(init.headers);
+      h.delete('last-event-id'); // a proxy strips it
+      return fetch(u, { ...init, headers: h });
+    }) as typeof fetch });
+    await until(() => expect(a.got.map((m) => m.id)).toEqual(['2', '3']));
+    expect(seen[0]).toMatch(/\?lastEventId=1$/);
+
+    // an existing query string and a fragment are preserved
+    const withQs: string[] = [];
+    client(`${url}?topics=m#frag`, { lastEventId: '3', lastEventIdParam: 'lei', fetch: ((u: string, init: RequestInit) => {
+      withQs.push(String(u));
+      return fetch(u, init);
+    }) as typeof fetch });
+    await until(() => expect(withQs[0]).toBe(`${url}?topics=m&lei=3#frag`));
+  });
+});

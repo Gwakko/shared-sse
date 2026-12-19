@@ -45,6 +45,8 @@ export interface SseHubOptions {
   maxClients?: number;
   /** Max names in `?topics=`. Default 100. */
   maxTopics?: number;
+  /** Also accept the resume cursor from this query parameter when the `Last-Event-ID` header is absent (pairs with the client's `lastEventIdParam`). */
+  lastEventIdParam?: string;
   /**
    * Keep the newest event of these names (or of every name, `true`) and send it to a stream with no
    * valid cursor (a fresh client, or after `resync`) — like MQTT retained messages. State-like feeds
@@ -266,7 +268,8 @@ export function createSseHub<TEvents extends Record<string, unknown> = Record<st
       };
 
       // Replay. Single-threaded: snapshot + subscribe below is atomic, nothing slips between them.
-      const raw = req.headers['last-event-id'];
+      const fromQuery = options.lastEventIdParam && req.url ? new URLSearchParams(req.url.slice(req.url.indexOf('?') + 1)).get(options.lastEventIdParam) : null;
+      const raw = req.headers['last-event-id'] ?? (req.url?.includes('?') ? fromQuery : null) ?? undefined;
       const last = typeof raw === 'string' && LAST_ID.test(raw) ? Number(raw) : null; // garbage = fresh client
       let replayed = false;
       if (last !== null) {
