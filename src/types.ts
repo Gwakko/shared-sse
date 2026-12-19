@@ -102,6 +102,15 @@ export interface SseConnectionOptions {
   logger?: Logger;
 }
 
+export interface TokenRefreshOptions {
+  /** Refresh this many ms before expiry (default 30 000). */
+  leadTime?: number;
+  /** Expiry as epoch ms for non-JWT tokens; return `undefined` if unknown. Default: JWT `exp`. */
+  expiresAt?: (token: string) => number | undefined;
+  /** Never refresh more often than this (default 5 000 ms) — guards against a token that is always "about to expire". */
+  minInterval?: number;
+}
+
 export interface SharedEventSourceOptions<TEvents extends EventMap = EventMap>
   extends Omit<SseConnectionOptions, 'headers' | 'lastEventId' | 'retryAuthOnce' | 'logger'> {
   /** Extra headers (static or resolver). `Authorization` is added from `auth`. */
@@ -115,6 +124,13 @@ export interface SharedEventSourceOptions<TEvents extends EventMap = EventMap>
   auth?: (ctx: { refresh: boolean }) => string | null | undefined | Promise<string | null | undefined>;
   /** Default `Bearer`. */
   authScheme?: string;
+  /**
+   * Refresh the token BEFORE it expires instead of waiting for a 401 (leader tab only).
+   * Needs `auth`. The expiry is read from the token (JWT `exp`) or from `expiresAt`;
+   * shortly before it the stream is reconnected with `auth({ refresh: true })` and resumes
+   * from `Last-Event-ID`.
+   */
+  tokenRefresh?: TokenRefreshOptions;
   /**
    * How to turn `data:` into a value. `auto` (default): JSON when it parses,
    * otherwise the raw string. `json`: JSON only (parse failures → onError and

@@ -29,12 +29,14 @@ The leader owns the stream. If it closes or dies, another tab takes over and **r
 - [Server checklist](#server-checklist)
 - [Metrics](#metrics)
 - [Leader election: Web Locks vs BroadcastChannel](#leader-election-web-locks-vs-broadcastchannel)
+- [Proactive token refresh](#proactive-token-refresh)
 - [Pausing in the background](#pausing-in-the-background)
 - [Notes & limits](#notes--limits)
   - [Server restarts that reuse ids](#server-restarts-that-reuse-ids)
   - [Reserved event names](#reserved-event-names)
 - [Development](#development)
 - [Ideas for further hardening (not implemented)](#ideas-for-further-hardening-not-implemented)
+
 
 
 
@@ -97,6 +99,7 @@ Errors are `SseError` with `code` (`http`, `auth`, `content-type`, `network`, `t
 | Option | Default | |
 |---|---|---|
 | `auth(ctx)` / `authScheme` | – / `Bearer` | token provider; `ctx.refresh` is `true` after a 401/403 |
+| `tokenRefresh` | – | refresh the token **before** it expires, see [Proactive token refresh](#proactive-token-refresh) |
 | `headers` | – | static or `({refresh}) => HeadersInit` |
 | `credentials` | `same-origin` | `include` for cross-origin cookies needs `allowInsecure` |
 | `reconnectBaseDelay` / `reconnectMaxDelay` | 1000 / 30000 | |
@@ -281,6 +284,25 @@ Every tab counts what it saw, so sum or sample from the leader tab if you need o
 | Frozen tab still holding the lock | `verifyLeader()` pings, then **steals** the lock when the tab becomes visible | heartbeat timeout |
 | bfcache | Chrome may refuse bfcache for a page that holds a lock; the leader releases on `pagehide`. Use `election: 'broadcast'` if bfcache matters more | leader abdicates on `pagehide` |
 
+## Proactive token refresh
+
+By default a token is renewed reactively: the server answers `401`, the library calls `auth({ refresh: true })` once and retries. With short-lived tokens that means a dropped stream and a failed request on every expiry. Opt in to renew it ahead of time:
+
+```ts
+new SharedEventSource('/api/stream', {
+  auth: ({ refresh }) => getToken({ forceRefresh: refresh }),
+  tokenRefresh: { leadTime: 30_000 },                 // JWT `exp` is read automatically
+  // opaque tokens: tokenRefresh: { expiresAt: (t) => expiryFromYourStore(t) }
+});
+```
+
+- **Leader only.** Shortly before expiry (`leadTime`, default 30 s) the leader reconnects once with `auth({ refresh: true })` and resumes from `Last-Event-ID`; followers are unaffected.
+- The expiry comes from the JWT `exp` claim or your `expiresAt(token)` (epoch ms). Tokens whose expiry is unknown are left alone (the `401` path still applies).
+- `minInterval` (default 5 s) bounds the refresh rate, and a token identical to the previous one is not chased again, so a server clock skew cannot create a reconnect loop.
+- Only tokens from `auth` are managed; a token set with `authenticate()` is yours to rotate (call `authenticate()` again).
+- A paused / closed stream is not woken up: the next start asks for a fresh token anyway.
+- The server must replay after `Last-Event-ID` (see the [Server checklist](#server-checklist)); events without ids can be lost across the reconnect.
+
 ## Pausing in the background
 
 ```ts
@@ -325,4 +347,4 @@ See [`CHANGELOG.md`](CHANGELOG.md) for release notes.
 
 ## Ideas for further hardening (not implemented)
 
-SharedWorker transport, server-side topic subscriptions, token-expiry-aware proactive refresh, real-browser e2e tests (Playwright).
+SharedWorker transport, server-side topic subscriptions, real-browser e2e tests (Playwright).

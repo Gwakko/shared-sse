@@ -9,6 +9,7 @@ import { SseConnection } from './SseConnection';
 import { SubscriptionManager } from './SubscriptionManager';
 import { SseError, type SerializedSseError } from './errors';
 import { BUS, CHANNEL_PREFIX, LIFECYCLE, SSE_DEFAULTS, busVisReply } from './constants';
+import { jwtExpiry } from './utils/security';
 import { Metrics, type MetricsSnapshot } from './metrics';
 import { RecentIds, hash, resolveSafeUrl, safeJsonParse } from './utils/security';
 import type {
@@ -70,6 +71,9 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
   private readonly vis: PageVisibility | null;
   private readonly store: StateStore | null;
   private readonly pauseMs: number | undefined;
+  private tokenTimer: ReturnType<typeof setTimeout> | null = null;
+  private forceRefresh = false;
+  private lastScheduledToken: string | undefined;
   private pauseTimer: ReturnType<typeof setTimeout> | null = null;
   private pausing = false;
   private readonly subs = new SubscriptionManager();
@@ -443,6 +447,7 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
   }
 
   private teardownConnection(): void {
+    this.cancelTokenTimer();
     this.cancelPauseTimer();
     this.pausing = false;
     for (const off of this.connCleanups) off();
@@ -455,7 +460,37 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
     }
   }
 
+  private cancelTokenTimer(): void {
+    if (this.tokenTimer) clearTimeout(this.tokenTimer);
+    this.tokenTimer = null;
+    this.lastScheduledToken = undefined;
+  }
+
+  /** Leader: reconnect shortly before `token` expires so the server never sees an expired one. */
+  private scheduleTokenRefresh(token: string): void {
+    const cfg = this.options.tokenRefresh;
+    if (!cfg || token === this.lastScheduledToken) return; // same token again: nothing new to wait for
+    if (this.tokenTimer) clearTimeout(this.tokenTimer);
+    this.tokenTimer = null;
+    const exp = (cfg.expiresAt ?? jwtExpiry)(token);
+    if (exp === undefined || !Number.isFinite(exp)) return;
+    this.lastScheduledToken = token;
+    const lead = cfg.leadTime ?? 30_000;
+    const delay = Math.min(Math.max(exp - lead - Date.now(), cfg.minInterval ?? 5_000), 2_147_483_647);
+    this.tokenTimer = setTimeout(() => {
+      this.tokenTimer = null;
+      if (this.disposed || !this.coordinator.isLeader || !this.conn) return;
+      this.forceRefresh = true; // the next request asks `auth` for a fresh token
+      const st = this.conn.state;
+      if (st === 'paused' || st === 'closed' || st === 'idle') return; // the next (re)start refreshes
+      this.log.debug('[SharedSSE] token about to expire — reconnecting with a fresh one');
+      this.reconnectConn();
+    }, delay);
+  }
+
   private async resolveHeaders(ctx: { refresh: boolean }): Promise<HeadersInit> {
+    ctx = { refresh: ctx.refresh || this.forceRefresh };
+    this.forceRefresh = false;
     const src = this.options.headers;
     const h = new Headers(typeof src === 'function' ? await src(ctx) : src);
 
@@ -467,6 +502,7 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
     if (!token) throw new SseError('auth', 'No auth token available');
     if (/[\r\n\0]/.test(token)) throw new SseError('auth', 'Auth token contains illegal characters');
     h.set('Authorization', `${this.options.authScheme ?? 'Bearer'} ${token}`);
+    if (this.runtimeToken === undefined) this.scheduleTokenRefresh(token);
     return h;
   }
 

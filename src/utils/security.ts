@@ -63,6 +63,20 @@ export function hash(str: string): string {
   return (h >>> 0).toString(36);
 }
 
+/** `exp` of a JWT in epoch ms, or undefined if `token` is not a decodable JWT. Never throws. */
+export function jwtExpiry(token: string): number | undefined {
+  try {
+    const part = token.split('.')[1];
+    if (!part) return undefined;
+    const b64 = part.replace(/-/g, '+').replace(/_/g, '/');
+    const json = atob(b64 + '='.repeat((4 - (b64.length % 4)) % 4));
+    const exp = (JSON.parse(json) as { exp?: unknown }).exp;
+    return typeof exp === 'number' && Number.isFinite(exp) ? exp * 1000 : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Bounded FIFO set used to drop events replayed after a leader handover. */
 export class RecentIds {
   private set = new Set<string>();

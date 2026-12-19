@@ -21,6 +21,7 @@ export type { StorageProvider, CookieStorageOptions } from './storage';
 export type { PersistOptions } from './persistence';
 export type {
   SharedEventSourceOptions,
+  TokenRefreshOptions,
   SseConnectionOptions,
   ConnectionState,
   TabRole,

@@ -566,6 +566,86 @@ describe('SharedEventSource — metrics', () => {
   });
 });
 
+function jwt(expMs: number, n = 0): string {
+  const b = (o: object) => btoa(JSON.stringify(o)).replace(/=+$/, '').replace(/\+/g, '-').replace(/\//g, '_');
+  return `${b({ alg: 'none' })}.${b({ exp: Math.ceil(expMs / 1000), n })}.sig`;
+}
+
+describe('SharedEventSource — proactive token refresh', () => {
+  it('reconnects with a FRESH token before the old one expires, resuming from Last-Event-ID', async () => {
+    const s1 = sseResponse();
+    const s2 = sseResponse();
+    const f = scriptedFetch([s1, s2]);
+    const ctxs: boolean[] = [];
+    let k = 0;
+    const { sse } = tab(f, {
+      auth: ({ refresh }) => {
+        ctxs.push(refresh);
+        return jwt(Date.now() + 3000, ++k); // JWT exp has 1 s resolution → lives 3–4 s
+      },
+      tokenRefresh: { leadTime: 2500, minInterval: 10 }, // refresh after ~0.5–1.5 s
+    });
+    await sse.connect();
+    await until(() => expect(sse.connected).toBe(true));
+    s1.push('event: m\nid: 7\ndata: 1\n\n');
+    await until(() => expect(sse.lastEventId).toBe('7'));
+    await until(() => expect(f.calls).toHaveLength(2));
+    expect(ctxs).toEqual([false, true]); // second call asked for a refresh
+    const a1 = f.calls[0]!.headers.get('authorization');
+    const a2 = f.calls[1]!.headers.get('authorization');
+    expect(a2).not.toBe(a1);
+    expect(f.calls[1]!.headers.get('last-event-id')).toBe('7');
+  });
+
+  it('does nothing without tokenRefresh, for non-JWT tokens, or when expiry is unknown', async () => {
+    const f = scriptedFetch([sseResponse()]);
+    const { sse } = tab(f, { auth: () => 'opaque-token', tokenRefresh: { leadTime: 10, minInterval: 10 } });
+    await sse.connect();
+    await until(() => expect(sse.connected).toBe(true));
+    await new Promise((r) => setTimeout(r, 150));
+    expect(f.calls).toHaveLength(1);
+  });
+
+  it('custom expiresAt works for opaque tokens', async () => {
+    const f = scriptedFetch([sseResponse(), sseResponse()]);
+    let k = 0;
+    const { sse } = tab(f, {
+      auth: () => `opaque-${++k}`,
+      tokenRefresh: { leadTime: 0, minInterval: 10, expiresAt: () => Date.now() + 200 },
+    });
+    await sse.connect();
+    await until(() => expect(f.calls).toHaveLength(2));
+    expect(f.calls[1]!.headers.get('authorization')).toBe('Bearer opaque-2');
+  });
+
+  it('a token that never changes does not cause a reconnect loop', async () => {
+    const f = scriptedFetch([sseResponse(), sseResponse(), sseResponse()]);
+    const tok = 'same-token';
+    const { sse } = tab(f, { auth: () => tok, tokenRefresh: { leadTime: 5000, minInterval: 10, expiresAt: () => Date.now() + 1000 } }); // always "about to expire"
+    await sse.connect();
+    await new Promise((r) => setTimeout(r, 400));
+    expect(f.calls).toHaveLength(2); // one refresh attempt, then the identical token is not chased again
+  });
+
+  it('only the leader refreshes; the timer dies with the instance', async () => {
+    const f = scriptedFetch([sseResponse(), sseResponse(), sseResponse(), sseResponse(), sseResponse(), sseResponse()]);
+    const ch = 'tokrefresh-leader';
+    let k = 0;
+    const o = { auth: () => `t${++k}`, tokenRefresh: { leadTime: 1000, minInterval: 10, expiresAt: () => Date.now() + 1300 } }; // refresh every ~300 ms
+    const a = tab(f, o, ch).sse;
+    await a.connect();
+    const b = tab(f, o, ch).sse;
+    await b.connect();
+    await until(() => expect(f.calls.length).toBeGreaterThanOrEqual(2));
+    expect(k).toBe(f.calls.length); // `auth` only ever ran in the leader: followers never fetch
+    a.disconnect();
+    b.disconnect();
+    const n0 = f.calls.length;
+    await new Promise((r) => setTimeout(r, 500));
+    expect(f.calls.length).toBe(n0);
+  });
+});
+
 describe('SharedEventSource — auth', () => {
   it('sends the token as an Authorization header, never in the URL', async () => {
     const { sse, f } = tab([sseResponse()], { auth: () => 'tok123' });

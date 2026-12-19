@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
-import { resolveSafeUrl, safeJsonParse, RecentIds, redact } from '../src/utils/security';
+import { resolveSafeUrl, safeJsonParse, RecentIds, redact, jwtExpiry } from '../src/utils/security';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -66,5 +66,17 @@ describe('misc', () => {
     const r = new RecentIds(0);
     expect(r.add('a')).toBe(true);
     expect(r.add('a')).toBe(true);
+  });
+});
+
+describe('jwtExpiry', () => {
+  const enc = (o: object) => btoa(JSON.stringify(o)).replace(/=+$/, '').replace(/\+/g, '-').replace(/\//g, '_');
+  it('reads exp (seconds → ms), base64url without padding', () => {
+    expect(jwtExpiry(`${enc({ alg: 'x' })}.${enc({ exp: 1_900_000_000, name: 'é' })}.s`)).toBe(1_900_000_000_000);
+  });
+  it('never throws and returns undefined for anything else', () => {
+    for (const t of ['', 'abc', 'a.b.c', 'a..c', `x.${enc({ exp: 'soon' })}.y`, `x.${enc({})}.y`, `x.${enc({ exp: null })}.y`, 'x.%%%.y']) {
+      expect(jwtExpiry(t)).toBeUndefined();
+    }
   });
 });
