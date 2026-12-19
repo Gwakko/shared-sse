@@ -8,7 +8,7 @@ const PING_INTERVAL_MS = 15_000;
 const DEAD_AFTER_MS = 60_000;
 const KEYS: (keyof WorkerOptions)[] = [
   'method', 'body', 'credentials', 'reconnect', 'reconnectBaseDelay', 'reconnectMaxDelay', 'reconnectMaxRetries',
-  'minUptime', 'heartbeatTimeout', 'maxEventSize', 'authScheme', 'allowInsecure', 'parse', 'dedupeWindow',
+  'minUptime', 'heartbeatTimeout', 'maxStreamAge', 'maxEventSize', 'authScheme', 'allowInsecure', 'parse', 'dedupeWindow',
   'resyncEvent', 'topicsParam', 'debug', 'tokenRefresh', 'pauseWhenHidden', 'history',
 ];
 

@@ -105,6 +105,12 @@ export interface SseConnectionOptions {
   minUptime?: number;
   /** Idle watchdog in ms; 0 disables (default 60000). */
   heartbeatTimeout?: number;
+  /**
+   * Reopen the stream after this many ms (±10 %), on purpose and without a backoff: for load balancers
+   * and proxies that cut long connections (so you reconnect cleanly instead of hitting an error), or to
+   * rebalance onto new instances. Resumes from `Last-Event-ID`; not counted as a failure. Default 0 (off).
+   */
+  maxStreamAge?: number;
   /** Max size of one line/event (default 1 MiB). */
   maxEventSize?: number;
   /** Treat 401/403 as "refresh once, then fail" (needs a headers resolver). */

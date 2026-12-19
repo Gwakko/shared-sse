@@ -11,6 +11,7 @@ export interface WorkerOptions {
   reconnectMaxRetries?: number;
   minUptime?: number;
   heartbeatTimeout?: number;
+  maxStreamAge?: number;
   maxEventSize?: number;
   authScheme?: string;
   allowInsecure?: boolean;

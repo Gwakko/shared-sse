@@ -217,6 +217,7 @@ export class OrdersComponent {
 | `pauseWhenHidden` | off | ms all tabs must stay hidden before the stream is closed (try 30 000 – 300 000) |
 | `pageVisibility` | `document` | `{ hidden, onChange(fn) }` override for Electron / tests |
 | `storage` / `persist` | none | injectable persistence, see [Storage providers](#storage-providers-injectable-persistence) |
+| `maxStreamAge` | `0` (off) | ms: reopen the stream on purpose after this long (±10 %), from `Last-Event-ID`, with no backoff and without counting as a failure — for load balancers / proxies that cut long streams anyway, or to rebalance onto new instances |
 | `onGap` | – | `({ expected, got, missed, event }) => void` — called when numeric ids skip ahead (events were lost: buffer overflow, a dropping proxy); refetch your state there. Off while `topics` filter the ids (they skip ids on purpose). Counted in `metrics.counters.gaps` |
 | `presence` | `false` | count the tabs sharing the connection (`tabCount`, `onTabsChange`); a tiny BroadcastChannel beat every 5 s, nothing when off |
 | `fetch` / `locks` | globals | inject for tests, polyfills, native runtimes |

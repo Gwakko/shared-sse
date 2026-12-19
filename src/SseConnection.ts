@@ -13,6 +13,7 @@ type Outcome =
   | { type: 'retry'; stable: boolean; delay?: number; error?: SseError }
   | { type: 'fatal'; error: SseError }
   | { type: 'stop' }
+  | { type: 'recycle' }
   | { type: 'aborted' };
 
 /**
@@ -63,6 +64,7 @@ export class SseConnection implements Disposable {
     maxRetries: number;
     minUptime: number;
     heartbeatTimeout: number;
+    maxStreamAge: number;
     maxEventSize: number;
     retryAuthOnce: boolean;
     credentials: RequestCredentials;
@@ -82,6 +84,7 @@ export class SseConnection implements Disposable {
       maxRetries: options.reconnectMaxRetries ?? SSE_DEFAULTS.RECONNECT_MAX_RETRIES,
       minUptime: options.minUptime ?? SSE_DEFAULTS.MIN_UPTIME,
       heartbeatTimeout: options.heartbeatTimeout ?? SSE_DEFAULTS.HEARTBEAT_TIMEOUT,
+      maxStreamAge: options.maxStreamAge ?? 0,
       maxEventSize: options.maxEventSize ?? SSE_DEFAULTS.MAX_EVENT_SIZE,
       retryAuthOnce: options.retryAuthOnce ?? false,
       credentials: options.credentials ?? 'same-origin',
@@ -237,6 +240,9 @@ export class SseConnection implements Disposable {
         case 'fatal':
           this.fail(outcome.error);
           return;
+        case 'recycle':
+          this.attempts = 0; // not a failure: no backoff, no retry budget
+          break;
         case 'retry': {
           if (outcome.stable) this.attempts = 0;
           this.attempts++;
@@ -286,6 +292,8 @@ export class SseConnection implements Disposable {
     this.abort = ac;
     let watchdog: ReturnType<typeof setInterval> | null = null;
     let timedOut = false;
+    let recycled = false;
+    let ageTimer: ReturnType<typeof setTimeout> | null = null;
     let connectedAt = 0;
 
     const stable = () => connectedAt > 0 && Date.now() - connectedAt >= this.opts.minUptime;
@@ -366,6 +374,15 @@ export class SseConnection implements Disposable {
       this.lastError = undefined;
       this.setState('connected');
 
+      if (this.opts.maxStreamAge > 0) {
+        // Planned recycle (a load balancer or proxy cuts long streams anyway): ±10 % so tabs of many users do not all reconnect at once.
+        const jitter = 1 + (Math.random() - 0.5) * 0.2;
+        ageTimer = setTimeout(() => {
+          recycled = true;
+          ac.abort();
+        }, this.opts.maxStreamAge * jitter);
+      }
+
       if (this.opts.heartbeatTimeout > 0) {
         const period = Math.max(50, Math.min(5000, Math.floor(this.opts.heartbeatTimeout / 4)));
         watchdog = setInterval(() => {
@@ -405,6 +422,7 @@ export class SseConnection implements Disposable {
         return { type: 'retry', stable: stable() };
       } catch (e) {
         if (!this.alive(gen)) return { type: 'aborted' };
+        if (recycled) return { type: 'recycle' };
         if (e instanceof SseError && e.code === 'protocol') {
           // Oversized / malformed stream: reconnecting would just repeat it.
           return { type: 'fatal', error: e };
@@ -419,6 +437,7 @@ export class SseConnection implements Disposable {
       }
     } finally {
       if (watchdog) clearInterval(watchdog);
+      if (ageTimer) clearTimeout(ageTimer);
       if (this.abort === ac) this.abort = null;
       ac.abort(); // release the socket if we exit early
     }
