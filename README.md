@@ -289,12 +289,13 @@ the group always beats a stored one.
 
 ## Reference servers
 
-Three dependency-free servers in [`examples/`](examples/README.md) implement the same contract (Bearer auth, ids, `Last-Event-ID` replay, `resync`, keep-alives, `retry:`, CORS, `POST /publish`), so the client works against any of them. Full contract, environment variables and production notes: [`examples/README.md`](examples/README.md).
+Three dependency-free servers (plus a fourth variant that uses the [server helper](#server-helper-node)) in [`examples/`](examples/README.md) implement the same contract (Bearer auth, ids, `Last-Event-ID` replay, `resync`, keep-alives, `retry:`, CORS, `POST /publish`), so the client works against any of them. Full contract, environment variables and production notes: [`examples/README.md`](examples/README.md).
 
 ### Node.js server
 
 ```bash
 node examples/node/server.mjs          # :3000, Node ≥ 18, stdlib only
+node examples/node-hub/server.mjs      # :3003, same contract on top of @gwakko/shared-sse/server (needs `npm run build`)
 ```
 
 ### Go server

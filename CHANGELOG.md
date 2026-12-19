@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+- `examples/node-hub`: a reference server built on `@gwakko/shared-sse/server`; it passes the whole contract test (now run against four servers in CI).
+
 ## 0.11.0
 - Server hub: `respond(request, options)` — `Request` → streaming `Response` for Bun, Deno, Hono, Next.js/Remix route handlers.
 - Server hub: `createSseHub<Events>()` type-checks `publish()` against your event map.
