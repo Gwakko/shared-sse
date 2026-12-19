@@ -41,6 +41,12 @@ function validTopic(t: string): string {
 }
 
 /** How long connect() waits for the worker to take over the stream. */
+/** Options for `on` / `once` / `onAny`. */
+export interface ListenOptions {
+  /** Unsubscribe when this signal aborts (immediately if it already has). */
+  signal?: AbortSignal;
+}
+
 const MAX_LATEST_EVENTS = 200;
 const WORKER_READY_TIMEOUT_MS = 3000;
 const WORKER_SILENCE_MS = 35_000; // the worker pings every 15 s; ~2 missed pings = it is gone
@@ -362,21 +368,38 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
 
   // ─── subscriptions ────────────────────────────────────────────────────────
 
-  /** Subscribe to a named SSE event (`event:` field, default `message`). Works in every tab. */
-  on<K extends keyof TEvents & string>(event: K, handler: (data: TEvents[K], meta: EventMeta) => void): Unsubscribe;
+  /**
+   * Subscribe to a named SSE event (`event:` field, default `message`). Works in every tab.
+   * `{ signal }` unsubscribes when the signal aborts (handy for component lifetimes and `AbortController`s).
+   */
+  on<K extends keyof TEvents & string>(event: K, handler: (data: TEvents[K], meta: EventMeta) => void, options?: ListenOptions): Unsubscribe;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  on(event: string, handler: (data: any, meta: EventMeta) => void): Unsubscribe;
+  on(event: string, handler: (data: any, meta: EventMeta) => void, options?: ListenOptions): Unsubscribe;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  on(event: string, handler: (data: any, meta: EventMeta) => void): Unsubscribe {
-    return this.subs.on(event, handler);
+  on(event: string, handler: (data: any, meta: EventMeta) => void, options?: ListenOptions): Unsubscribe {
+    return this.bindSignal(this.subs.on(event, handler), options?.signal);
   }
 
-  once<K extends keyof TEvents & string>(event: K, handler: (data: TEvents[K], meta: EventMeta) => void): Unsubscribe;
+  once<K extends keyof TEvents & string>(event: K, handler: (data: TEvents[K], meta: EventMeta) => void, options?: ListenOptions): Unsubscribe;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  once(event: string, handler: (data: any, meta: EventMeta) => void): Unsubscribe;
+  once(event: string, handler: (data: any, meta: EventMeta) => void, options?: ListenOptions): Unsubscribe;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  once(event: string, handler: (data: any, meta: EventMeta) => void): Unsubscribe {
-    return this.subs.once(event, handler);
+  once(event: string, handler: (data: any, meta: EventMeta) => void, options?: ListenOptions): Unsubscribe {
+    return this.bindSignal(this.subs.once(event, handler), options?.signal);
+  }
+
+  private bindSignal(off: Unsubscribe, signal?: AbortSignal): Unsubscribe {
+    if (!signal) return off;
+    if (signal.aborted) {
+      off();
+      return () => {};
+    }
+    const done = () => {
+      signal.removeEventListener('abort', done);
+      off();
+    };
+    signal.addEventListener('abort', done, { once: true });
+    return done;
   }
 
   off(event: string, handler?: EventHandler): void {
@@ -463,8 +486,8 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
   }
 
   /** Every event, whatever its name. */
-  onAny(handler: (data: unknown, meta: EventMeta) => void): Unsubscribe {
-    return this.subs.on(LIFECYCLE.ANY, handler);
+  onAny(handler: (data: unknown, meta: EventMeta) => void, options?: ListenOptions): Unsubscribe {
+    return this.bindSignal(this.subs.on(LIFECYCLE.ANY, handler), options?.signal);
   }
 
   /**

@@ -93,7 +93,7 @@ const sse = new SharedEventSource<Events>(url, options);
 | Member | |
 |---|---|
 | `await connect()` | join the tab group and take part in the election. Idempotent |
-| `on(event, fn)` / `once` / `off` / `onAny(fn)` | typed event subscriptions; `fn(data, meta)` with `meta = { event, id, lastEventId }`. `on`/`once`/`onAny` return an unsubscribe function |
+| `on(event, fn, { signal? })` / `once` / `off` / `onAny(fn)` | typed event subscriptions (`{ signal }` unsubscribes when an `AbortSignal` aborts); `fn(data, meta)` with `meta = { event, id, lastEventId }`. `on`/`once`/`onAny` return an unsubscribe function |
 | `latest(event)` | the newest `{ data, meta }` seen by this tab for that event name (or `undefined`): a synchronous "current value" for state-like events, e.g. `sse.latest('price')?.data`. Includes replayed history; at most 200 names are kept |
 | `whenConnected({ timeout?, signal? })` | promise that resolves once the stream is open (immediately if it already is): `await sse.whenConnected({ timeout: 5000 })`. Rejects with `timeout`, the abort reason, `closed` (disposed or stopped on purpose) or the connection error when the state becomes `failed` |
 | `waitFor(event, { filter?, timeout?, signal? })` | promise of the next matching event: `await sse.waitFor('order.confirmed', { filter: (o) => o.id === id, timeout: 5000 })`. Rejects with `SseError` `timeout` / `closed` (disposed) or the abort reason; with `autoTopics` the topic is subscribed only while waiting |
