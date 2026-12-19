@@ -464,7 +464,8 @@ own channels, and a server must not be able to trigger lifecycle hooks or `onSyn
 npm install
 npm run typecheck && npm test      # unit, integration and real-HTTP-server suites
 npm run build                      # tsup (ESM + CJS) + type declarations
-npm run test:e2e                   # real browser: tabs, leader handover, reload resume, topics
+npm run test:e2e                   # real browser: tabs, leader handover, reload resume, topics, SharedWorker
+./scripts/smoke-all.sh             # contract test against the Node, Go and PHP reference servers
 ```
 
 `test:e2e` drives Chromium through Playwright against the Node reference server (`e2e/`). Install a browser once with `npx playwright install chromium`, or reuse your Chrome: `E2E_CHANNEL=chrome npm run test:e2e`.
