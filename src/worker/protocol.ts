@@ -21,6 +21,7 @@ export interface WorkerOptions {
   debug?: boolean;
   tokenRefresh?: { leadTime?: number; minInterval?: number };
   pauseWhenHidden?: number;
+  history?: number;
 }
 
 export interface WorkerInit {

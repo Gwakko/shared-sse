@@ -32,6 +32,7 @@ The leader owns the stream. If it closes or dies, another tab takes over and **r
 - [Leader election: Web Locks vs BroadcastChannel](#leader-election-web-locks-vs-broadcastchannel)
 - [Topics (server-side filtering)](#topics-server-side-filtering)
 - [Validating payloads](#validating-payloads)
+- [History for late joiners](#history-for-late-joiners)
 - [Proactive token refresh](#proactive-token-refresh)
 - [SharedWorker transport](#sharedworker-transport)
 - [Pausing in the background](#pausing-in-the-background)
@@ -40,6 +41,7 @@ The leader owns the stream. If it closes or dies, another tab takes over and **r
   - [Reserved event names](#reserved-event-names)
 - [Development](#development)
 - [Ideas for further hardening (not implemented)](#ideas-for-further-hardening-not-implemented)
+
 
 
 
@@ -148,6 +150,7 @@ export class OrdersComponent {
 | `minUptime` | 5000 | uptime that counts as healthy |
 | `heartbeatTimeout` | 60000 | 0 = off; **make the server send `:` keep-alives** |
 | `maxEventSize` | 1 MiB | |
+| `history` | `0` | keep the last N events per event name and replay them to tabs that open later, see [History for late joiners](#history-for-late-joiners) |
 | `validate` | – | `(event, data) => boolean` guard run in every tab; `false` / throw rejects the event, see [Validating payloads](#validating-payloads) |
 | `parse` | `auto` | `auto` / `json` / `text` / `(data, event) => value` |
 | `dedupeWindow` | 256 | recent ids kept; 0 = off |
@@ -364,6 +367,21 @@ new SharedEventSource('/api/stream', {
 - The resume cursor **still advances**, so a malformed event is not replayed forever after a reconnect.
 - It also works with the [SharedWorker transport](#sharedworker-transport) (the check runs in the tabs).
 - Keep it cheap and synchronous; it runs once per event per tab.
+
+## History for late joiners
+
+A tab that opens after the stream is running only sees events from that moment on. When a screen needs the recent past (the last prices, the last chat messages), let the group keep a small backlog:
+
+```ts
+const sse = new SharedEventSource('/api/stream', { history: 20 });   // last 20 events PER event name
+sse.on('chat.message', (m, meta) => (meta.replayed ? prepend(m) : append(m)));
+```
+
+- Every tab records the events it sees; when a tab joins, the leader sends it the backlog, **oldest first**, and the tab delivers it through the normal handlers with `meta.replayed === true`.
+- Both sides opt in: a tab only receives a backlog if it set `history`, and a leader only has one if *it* did (set it everywhere, or at least on the tabs that tend to be first). With the SharedWorker transport the worker keeps it.
+- Replays go through `validate()` and id de-duplication, never move the resume cursor backwards, and are applied **once** per tab.
+- Bounded: at most `history` events per name and 100 names. It is memory in each tab, not a server feature: after a full page reload of every tab the backlog is gone (use `lastEventId` + a server that replays for that).
+- Events without `id:` cannot be de-duplicated against live ones, so a joiner may see one twice around the join moment.
 
 ## Proactive token refresh
 

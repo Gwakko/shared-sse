@@ -42,6 +42,8 @@ function validTopic(t: string): string {
 /** How long connect() waits for the worker to take over the stream. */
 const WORKER_READY_TIMEOUT_MS = 3000;
 
+const HISTORY_MAX_EVENT_NAMES = 100;
+
 const NOOP_LOGGER: Logger = { debug() {}, info() {}, warn() {}, error() {} };
 
 interface WireMessage {
@@ -105,6 +107,9 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
   private readonly seen: RecentIds;
   private readonly _metrics: Metrics;
   private readonly streamWakers = new Set<() => void>();
+  private readonly history = new Map<string, { seq: number; event: string; data: unknown; id?: string }[]>();
+  private historySeq = 0;
+  private historyApplied = false;
   private readonly waiters = new Set<(e: SseError) => void>();
   private readonly cleanups: Unsubscribe[] = [];
   private readonly dom = new AbortController();
@@ -176,6 +181,7 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
       this.bus.subscribe<void>(BUS.RECONNECT, () => {
         if (this.coordinator.isLeader) this.reconnectConn();
       }),
+      this.bus.subscribe<{ to?: string; messages?: unknown }>(BUS.HISTORY, (m) => this.onHistory(m)),
       this.bus.subscribe<{ from?: string; topics?: unknown }>(BUS.TOPICS, (m) => this.onTopicsAnnounce(m)),
       this.bus.subscribe<void>(BUS.TOPICS_QUERY, () => {
         if (this.topicsEnabled) this.announceTopics();
@@ -191,8 +197,9 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
         this.subs.emit(`$sync:${m.key}`, m.value);
       }),
       this.bus.subscribe<{ token: string | null }>(BUS.AUTH, (m) => this.applyToken(m?.token ?? null, false)),
-      this.bus.subscribe<{ from?: string }>(BUS.HELLO, (h) => {
+      this.bus.subscribe<{ from?: string; history?: boolean }>(BUS.HELLO, (h) => {
         if (!this.coordinator.isLeader) return;
+        if (h?.history) this.sendHistory(h.from);
         // Addressed to the joiner: a broadcast reply would make EVERY follower react to it.
         const reply: WireState = {
           state: this.conn?.state ?? 'idle',
@@ -272,7 +279,7 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
     if (this.disposed) return;
     if (this.workerPort) await this.initWorker();
     if (this.disposed) return;
-    this.bus.publish(BUS.HELLO, { from: this.tabId });
+    this.bus.publish(BUS.HELLO, { from: this.tabId, history: (this.options.history ?? 0) > 0 });
     if (this.topicsEnabled) this.announceTopics();
     this.announceVisibility();
     await this.coordinator.elect();
@@ -725,6 +732,47 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
 
   // ─── every tab ────────────────────────────────────────────────────────────
 
+  // ─── late-joiner history ───────────────────────────────────────────────────
+
+  private recordHistory(m: WireMessage): void {
+    const n = this.options.history ?? 0;
+    if (n <= 0) return;
+    let list = this.history.get(m.event);
+    if (!list) {
+      if (this.history.size >= HISTORY_MAX_EVENT_NAMES) this.history.delete(this.history.keys().next().value as string);
+      this.history.set(m.event, (list = []));
+    }
+    list.push({ seq: ++this.historySeq, event: m.event, data: m.data, id: m.id });
+    if (list.length > n) list.shift();
+  }
+
+  /** Leader: hand the recent events to ONE joiner, oldest first. */
+  private sendHistory(to: string | undefined): void {
+    if (!to || !this.history.size) return;
+    const all = [...this.history.values()].flat().sort((a, b) => a.seq - b.seq);
+    this.bus.publish(BUS.HISTORY, { to, messages: all.map(({ event, data, id }) => ({ event, data, id })) });
+  }
+
+  private onHistory(m: { to?: string; messages?: unknown }): void {
+    const n = this.options.history ?? 0;
+    if (n <= 0 || m?.to !== this.tabId || this.historyApplied || !Array.isArray(m.messages)) return;
+    this.historyApplied = true; // one backlog per tab, whoever answers first
+    const perName = new Map<string, number>();
+    const take = (m.messages as { event?: unknown; data?: unknown; id?: unknown }[])
+      .filter((x) => x && typeof x.event === 'string' && !x.event.startsWith('$'))
+      .reverse() // newest first, so the per-name cap keeps the latest
+      .filter((x) => {
+        const c = (perName.get(x.event as string) ?? 0) + 1;
+        perName.set(x.event as string, c);
+        return c <= n;
+      })
+      .reverse()
+      .slice(-HISTORY_MAX_EVENT_NAMES * n);
+    for (const x of take) {
+      this.onWireMessage({ event: x.event as string, data: x.data, id: typeof x.id === 'string' ? x.id : undefined }, true);
+    }
+  }
+
   /** `validate()` verdict; a rejection is reported locally, never broadcast (every tab judges for itself). */
   private accepts(m: WireMessage): boolean {
     let reason = '';
@@ -744,12 +792,12 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
     return r !== false && event === (r ?? 'resync');
   }
 
-  private onWireMessage(m: WireMessage): void {
+  private onWireMessage(m: WireMessage, replayed = false): void {
     if (typeof m?.event !== 'string') return;
     // `$`-prefixed names are the library's own (`$any`, `$lifecycle:*`, `$sync:*`):
     // a server must not be able to fire them.
     if (m.event.startsWith('$')) return;
-    if (this.isResync(m.event)) {
+    if (!replayed && this.isResync(m.event)) {
       this._metrics.inc('resyncs');
       this.seen.clear();
       this._lastEventId = undefined;
@@ -763,15 +811,16 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
       this.log.debug('[SharedSSE] dropped duplicate', m.id);
       return;
     }
-    if (m.lastEventId !== undefined) {
+    if (!replayed && m.lastEventId !== undefined) {
       this._lastEventId = m.lastEventId;
       this.cursorFromStorage = false;
       this.store?.saveLastEventId(m.lastEventId); // debounced; every tab sees every event
     }
     if (this.options.validate && !this.accepts(m)) return;
     this._metrics.inc('events');
-    if (typeof m.ts === 'number') this._metrics.latency(Date.now() - m.ts);
-    const meta: EventMeta = { event: m.event, id: m.id, lastEventId: this._lastEventId };
+    if (!replayed && typeof m.ts === 'number') this._metrics.latency(Date.now() - m.ts);
+    this.recordHistory(m);
+    const meta: EventMeta = { event: m.event, id: m.id, lastEventId: this._lastEventId, ...(replayed ? { replayed: true } : {}) };
     this.subs.emit(m.event, m.data, meta);
     this.subs.emit(LIFECYCLE.ANY, m.data, meta);
   }
@@ -913,6 +962,7 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
       topicsParam: o.topicsParam,
       debug: o.debug,
       pauseWhenHidden: o.pauseWhenHidden,
+      history: o.history,
       tokenRefresh: o.tokenRefresh ? { leadTime: o.tokenRefresh.leadTime, minInterval: o.tokenRefresh.minInterval } : undefined,
     };
     const ready = new Promise<boolean>((resolve) => {

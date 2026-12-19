@@ -987,6 +987,97 @@ describe('SharedEventSource — waitFor()', () => {
   });
 });
 
+describe('SharedEventSource — history for late joiners', () => {
+  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+  it('a tab that opens later gets the last N events PER NAME, oldest first, marked replayed', async () => {
+    const s = sseResponse();
+    const f = scriptedFetch([s]);
+    const ch = 'hist-1';
+    const a = tab(f, { history: 2 }, ch).sse;
+    await a.connect();
+    await until(() => expect(a.connected).toBe(true));
+    s.push([1, 2, 3].map((i) => `event: p\nid: ${i}\ndata: ${i}\n\n`).join('') + 'event: q\nid: 4\ndata: "x"\n\n');
+    await until(() => expect(a.lastEventId).toBe('4'));
+
+    const b = tab(f, { history: 2 }, ch).sse;
+    const got: string[] = [];
+    b.onAny((d, m) => got.push(`${m.event}:${JSON.stringify(d)}:${m.id}:${m.replayed ? 'R' : 'L'}`));
+    await b.connect();
+    await until(() => expect(got).toEqual(['p:2:2:R', 'p:3:3:R', 'q:"x":4:R']));
+    expect(b.lastEventId).toBe('4'); // history never moves the cursor backwards
+
+    s.push('event: p\nid: 5\ndata: 5\n\n');
+    await until(() => expect(got).toContain('p:5:5:L'));
+    expect(got).toHaveLength(4);
+  });
+
+  it('is opt-in on both sides, and live events that overlap the backlog are not duplicated', async () => {
+    const s = sseResponse();
+    const f = scriptedFetch([s]);
+    const ch = 'hist-2';
+    const a = tab(f, { history: 5 }, ch).sse;
+    await a.connect();
+    await until(() => expect(a.connected).toBe(true));
+    s.push('event: p\nid: 1\ndata: 1\n\n');
+    await until(() => expect(a.lastEventId).toBe('1'));
+
+    const off = tab(f, {}, ch).sse; // did not ask → gets nothing
+    const offGot: unknown[] = [];
+    off.onAny((d) => offGot.push(d));
+    await off.connect();
+    await wait(150);
+    expect(offGot).toEqual([]);
+
+    const on = tab(f, { history: 5 }, ch).sse;
+    const got: string[] = [];
+    on.onAny((_d, m) => got.push(`${m.id}${m.replayed ? 'R' : 'L'}`));
+    await on.connect();
+    await until(() => expect(got).toEqual(['1R']));
+    // a replay of id 1 from the server (e.g. after a handover) is deduped against the backlog
+    s.push('event: p\nid: 1\ndata: 1\n\nevent: p\nid: 2\ndata: 2\n\n');
+    await until(() => expect(got).toEqual(['1R', '2L']));
+  });
+
+  it('history 0 (default) keeps nothing; the joiner applies only ONE backlog; validate() still guards replays', async () => {
+    const s = sseResponse();
+    const f = scriptedFetch([s]);
+    const ch = 'hist-3';
+    const a = tab(f, {}, ch).sse;
+    await a.connect();
+    await until(() => expect(a.connected).toBe(true));
+    s.push('event: p\nid: 1\ndata: 1\n\n');
+    await until(() => expect(a.lastEventId).toBe('1'));
+    const b = tab(f, { history: 3 }, ch).sse;
+    const got: unknown[] = [];
+    b.onAny((d) => got.push(d));
+    await b.connect();
+    await wait(150);
+    expect(got).toEqual([]); // leader keeps no history (history: 0)
+
+    const c = tab(f, { history: 3 }, ch).sse; // the group now has history-enabled tabs
+    const cGot: unknown[] = [];
+    c.onAny((d) => cGot.push(d));
+    await c.connect();
+    await wait(100);
+    expect(cGot).toEqual([]);
+
+    const s2 = sseResponse();
+    const f2 = scriptedFetch([s2]);
+    const x = tab(f2, { history: 3 }, 'hist-4').sse;
+    await x.connect();
+    await until(() => expect(x.connected).toBe(true));
+    s2.push('event: p\nid: 1\ndata: 1\n\nevent: p\nid: 2\ndata: 99\n\n');
+    await until(() => expect(x.lastEventId).toBe('2'));
+    const y = tab(f2, { history: 3, validate: (_e, d) => d !== 99 }, 'hist-4').sse;
+    const yGot: unknown[] = [];
+    y.onAny((d) => yGot.push(d));
+    await y.connect();
+    await until(() => expect(yGot).toEqual([1]));
+    expect(y.metrics.counters.rejected).toBe(1);
+  });
+});
+
 describe('SharedEventSource — auth', () => {
   it('sends the token as an Authorization header, never in the URL', async () => {
     const { sse, f } = tab([sseResponse()], { auth: () => 'tok123' });

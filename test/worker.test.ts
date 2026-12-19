@@ -252,4 +252,20 @@ describe('SharedWorker transport', () => {
       await until(() => expect(a.state).toBe('paused'));
     });
   });
+
+  it('history: the worker core keeps the backlog and hands it to tabs that open later', async () => {
+    const s = sseResponse();
+    const { tab } = setup([s]);
+    const first = tab({ history: 2 });
+    await first.connect();
+    await until(() => expect(first.connected).toBe(true));
+    s.push([1, 2, 3].map((i) => `event: p\nid: ${i}\ndata: ${i}\n\n`).join(''));
+    await until(() => expect(first.lastEventId).toBe('3'));
+
+    const late = tab({ history: 2 });
+    const got: string[] = [];
+    late.onAny((d, m) => got.push(`${d}${m.replayed ? 'R' : 'L'}`));
+    await late.connect();
+    await until(() => expect(got).toEqual(['2R', '3R']));
+  });
 });

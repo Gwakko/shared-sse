@@ -47,6 +47,8 @@ export interface EventMeta {
   id?: string;
   /** Last event id seen by the group at the time of delivery. */
   lastEventId?: string;
+  /** True for an event replayed from the group's `history` to a tab that opened later (not live). */
+  replayed?: boolean;
 }
 
 export type EventHandler<T = unknown> = (data: T, meta: EventMeta) => void;
@@ -155,6 +157,12 @@ export interface SharedEventSourceOptions<TEvents extends EventMap = EventMap>
    * with the `worker` transport too.
    */
   validate?: (event: string, data: unknown) => boolean;
+  /**
+   * Late-joiner history: keep the last N events PER EVENT NAME and replay them to tabs that open
+   * later (they would otherwise only see events from now on). Replayed events carry
+   * `meta.replayed === true`. Default 0 (off). Set it on every tab that wants the backlog.
+   */
+  history?: number;
   /** Query parameter used to send the topics (default `'topics'`). */
   topicsParam?: string;
   /**

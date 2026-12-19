@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- **`history: N`:** late-joining tabs get the last N events per name (`meta.replayed === true`), also through the SharedWorker transport.
 - **`waitFor(event, { filter, timeout, signal })`:** promise of the next matching event; new error code `closed`.
 
 ## 0.7.0

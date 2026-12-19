@@ -7,7 +7,7 @@ const CALL_TIMEOUT_MS = 5000;
 const KEYS: (keyof WorkerOptions)[] = [
   'method', 'body', 'credentials', 'reconnect', 'reconnectBaseDelay', 'reconnectMaxDelay', 'reconnectMaxRetries',
   'minUptime', 'heartbeatTimeout', 'maxEventSize', 'authScheme', 'allowInsecure', 'parse', 'dedupeWindow',
-  'resyncEvent', 'topicsParam', 'debug', 'tokenRefresh', 'pauseWhenHidden',
+  'resyncEvent', 'topicsParam', 'debug', 'tokenRefresh', 'pauseWhenHidden', 'history',
 ];
 
 interface Group {

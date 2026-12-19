@@ -31,6 +31,8 @@ export const BUS = {
   AUTH: 'sse:auth',
   /** Newly opened tab asks the leader for current state. */
   HELLO: 'sse:hello',
+  /** Leader's recent events for a joiner that asked for `history`. */
+  HISTORY: 'sse:history',
   /** Leader's answer to HELLO. */
   STATE: 'sse:state',
   /** A tab announces it became visible/hidden (drives pauseWhenHidden). */
