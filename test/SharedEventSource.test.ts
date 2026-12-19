@@ -1293,3 +1293,31 @@ describe('SharedEventSource — latest()', () => {
     expect((sse as any).latestEvents.size).toBeLessThanOrEqual(200);
   });
 });
+
+describe('SharedEventSource — whenConnected()', () => {
+  it('resolves once open (immediately if already), and rejects on timeout / abort / failed / dispose', async () => {
+    const s = sseResponse();
+    const { sse } = tab([s]);
+    const early = sse.whenConnected({ timeout: 2000 }); // before connect()
+    void sse.connect();
+    await early;
+    await sse.whenConnected(); // already connected: immediate
+
+    const t2 = tab([new Error('down')], { reconnectMaxRetries: 0 }).sse;
+    const failing = t2.whenConnected({ timeout: 2000 });
+    void t2.connect();
+    await expect(failing).rejects.toMatchObject({ code: 'retries-exhausted' });
+
+    const t3 = tab([sseResponse()], { auth: () => new Promise<string>(() => {}) }).sse; // never connects
+    void t3.connect();
+    await expect(t3.whenConnected({ timeout: 40 })).rejects.toMatchObject({ code: 'timeout' });
+    const ac = new AbortController();
+    const p = t3.whenConnected({ signal: ac.signal });
+    ac.abort();
+    await expect(p).rejects.toMatchObject({ name: 'AbortError' });
+    const pending = t3.whenConnected();
+    t3[Symbol.dispose]();
+    await expect(pending).rejects.toMatchObject({ code: 'closed' });
+    await expect(t3.whenConnected()).rejects.toMatchObject({ code: 'closed' });
+  });
+});

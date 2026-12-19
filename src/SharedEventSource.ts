@@ -429,6 +429,39 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
     });
   }
 
+  /**
+   * Resolve once the stream is open (immediately if it already is): `await sse.whenConnected({ timeout: 5000 })`.
+   * Rejects with `SseError('timeout')`, the abort reason, `SseError('closed')` on dispose, or the connection
+   * error when the state becomes `failed` (retries exhausted / fatal) or `closed` (stopped on purpose).
+   */
+  whenConnected(options: { timeout?: number; signal?: AbortSignal } = {}): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const { timeout, signal } = options;
+      if (this.disposed) return reject(new SseError('closed', 'SharedEventSource is disposed'));
+      if (signal?.aborted) return reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+      if (this.connected) return resolve();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let off: Unsubscribe = () => {};
+      const finish = (settle: () => void) => {
+        clearTimeout(timer);
+        off();
+        this.waiters.delete(fail);
+        signal?.removeEventListener('abort', onAbort);
+        settle();
+      };
+      const fail = (e: SseError) => finish(() => reject(e));
+      const onAbort = () => finish(() => reject(signal!.reason ?? new DOMException('Aborted', 'AbortError')));
+      off = this.subs.on(LIFECYCLE.STATE, (state) => {
+        if (state === 'connected') finish(resolve);
+        else if (state === 'failed') fail(this.lastErrorFromBus ?? new SseError('retries-exhausted', 'The connection failed'));
+        else if (state === 'closed') fail(new SseError('closed', 'The connection was closed'));
+      });
+      this.waiters.add(fail);
+      signal?.addEventListener('abort', onAbort, { once: true });
+      if (timeout !== undefined) timer = setTimeout(() => fail(new SseError('timeout', `Not connected within ${timeout} ms`)), timeout);
+    });
+  }
+
   /** Every event, whatever its name. */
   onAny(handler: (data: unknown, meta: EventMeta) => void): Unsubscribe {
     return this.subs.on(LIFECYCLE.ANY, handler);
