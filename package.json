@@ -22,7 +22,12 @@
       "import": "./dist/vue.js",
       "require": "./dist/vue.cjs"
     },
-    "./worker": "./dist/worker.global.js"
+    "./worker": "./dist/worker.global.js",
+    "./angular": {
+      "types": "./dist/adapters/angular/index.d.ts",
+      "import": "./dist/angular.js",
+      "require": "./dist/angular.cjs"
+    }
   },
   "files": [
     "dist",
@@ -50,14 +55,19 @@
     "leader-election",
     "real-time",
     "react",
-    "vue"
+    "vue",
+    "angular",
+    "signals",
+    "sharedworker"
   ],
   "author": "gwakko",
   "license": "MIT",
   "sideEffects": false,
   "peerDependencies": {
     "react": ">=19.0.0",
-    "vue": ">=3.4.0"
+    "vue": ">=3.4.0",
+    "@angular/core": ">=17.0.0",
+    "rxjs": ">=7.0.0"
   },
   "peerDependenciesMeta": {
     "react": {
@@ -65,12 +75,20 @@
     },
     "vue": {
       "optional": true
+    },
+    "@angular/core": {
+      "optional": true
+    },
+    "rxjs": {
+      "optional": true
     }
   },
   "devDependencies": {
+    "@angular/core": "^22.3.4",
     "@playwright/test": "^1.66.1",
     "@types/react": "^19.2.14",
     "react": "^19.2.5",
+    "rxjs": "^7.8.2",
     "tsup": "^8.5.1",
     "typescript": "^6.0.2",
     "vitest": "^4.1.4",

@@ -18,6 +18,7 @@ The leader owns the stream. If it closes or dies, another tab takes over and **r
 - [Install](#install)
 - [Quick start](#quick-start)
 - [API](#api)
+- [Angular](#angular)
 - [Options](#options)
 - [What is fixed vs. native `EventSource`](#what-is-fixed-vs-native-eventsource)
 - [Storage providers (injectable persistence)](#storage-providers-injectable-persistence)
@@ -39,6 +40,7 @@ The leader owns the stream. If it closes or dies, another tab takes over and **r
   - [Reserved event names](#reserved-event-names)
 - [Development](#development)
 - [Ideas for further hardening (not implemented)](#ideas-for-further-hardening-not-implemented)
+
 
 
 
@@ -75,6 +77,7 @@ for await (const p of sse.stream('price', signal)) chart.add(p);
 
 React: `SharedEventSourceProvider`, `useSseEvent`, `useSseStatus`, `useSseLifecycle`, `useSseAuth` from `@gwakko/shared-sse/react`.
 Vue: `app.use(createSharedEventSource(url))`, then `useSseEvent`, `useSseStatus`, `useSseAuth` from `@gwakko/shared-sse/vue`.
+Angular: `provideSharedEventSource(url, options)`, then `sseEvent`, `sseStatus`, `sseAuth`, `sse$` from `@gwakko/shared-sse/angular` ([details](#angular)).
 
 ## API
 
@@ -100,6 +103,34 @@ const sse = new SharedEventSource<Events>(url, options);
 **States** (`state`, `onStateChange`): `idle` → `connecting` → `connected`; `reconnecting` (backing off), `offline` (browser offline, retries paused), `paused` (every tab hidden, see [Pausing](#pausing-in-the-background)), `failed` (gave up — call `reconnect()`), `closed` (disconnected or logged out).
 
 Errors are `SseError` with `code` (`http`, `auth`, `content-type`, `network`, `timeout`, `protocol`, `parse`, `retries-exhausted`, …) and, for HTTP failures, `status`.
+
+## Angular
+
+Signals and RxJS on top of one shared instance (Angular ≥ 17; `@angular/core` and `rxjs` are optional peer dependencies):
+
+```ts
+// app.config.ts
+import { provideSharedEventSource } from '@gwakko/shared-sse/angular';
+
+export const appConfig = {
+  providers: [provideSharedEventSource('/api/stream', { auth: () => inject(Auth).token(), autoTopics: true })],
+};
+
+// component
+import { injectSharedEventSource, sseEvent, sseStatus, sseAuth, sse$ } from '@gwakko/shared-sse/angular';
+
+export class OrdersComponent {
+  order = sseEvent<Order>('order.created');   // Signal<Order | undefined>
+  status = sseStatus();                       // { state, tabRole: Signal, reconnect() }
+  auth = sseAuth();                           // { authenticated: Signal, authenticate(), deauthenticate() }
+  orders$ = sse$<Order>('order.created');     // Observable<{ data, meta }>
+  sse = injectSharedEventSource<Events>();    // the full API
+}
+```
+
+- The instance is created on first injection, connected immediately and **disposed when the injector is destroyed**.
+- `sseEvent`, `sseStatus` and `sseAuth` must run in an injection context and clean up with the component (`DestroyRef`). `sse$()` unsubscribes with the subscription.
+- Signals are read-only; with `autoTopics` each `sseEvent` / `sse$` subscribes its topic for as long as it lives.
 
 ## Options
 

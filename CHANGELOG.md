@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+- **Angular adapter** (`@gwakko/shared-sse/angular`): `provideSharedEventSource`, `injectSharedEventSource`, `sseEvent` / `sseStatus` / `sseAuth` signals and `sse$` Observable.
+
 ## 0.6.0
 - **`validate(event, data)`:** payload guard run in every tab; rejected events are not delivered, report `parse` errors and count in `metrics.counters.rejected`; the cursor still advances.
 

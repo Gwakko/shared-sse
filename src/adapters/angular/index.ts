@@ -1,0 +1,89 @@
+import {
+  DestroyRef,
+  InjectionToken,
+  assertInInjectionContext,
+  inject,
+  makeEnvironmentProviders,
+  signal,
+  type EnvironmentProviders,
+  type Signal,
+} from '@angular/core';
+import { Observable } from 'rxjs';
+import { SharedEventSource } from '../../SharedEventSource';
+import type { ConnectionState, EventMap, EventMeta, SharedEventSourceOptions, TabRole } from '../../types';
+
+export const SHARED_EVENT_SOURCE = new InjectionToken<SharedEventSource>('SharedEventSource');
+
+/**
+ * One SharedEventSource per injector. Created on first injection, connected right away and
+ * disposed when the injector is destroyed.
+ *
+ * @example
+ * // app.config.ts
+ * providers: [provideSharedEventSource('/api/stream', { auth: () => token })]
+ */
+export function provideSharedEventSource(url: string, options?: SharedEventSourceOptions): EnvironmentProviders {
+  return makeEnvironmentProviders([
+    {
+      provide: SHARED_EVENT_SOURCE,
+      useFactory: () => {
+        const sse = new SharedEventSource(url, options);
+        inject(DestroyRef).onDestroy(() => sse[Symbol.dispose]());
+        void sse.connect();
+        return sse;
+      },
+    },
+  ]);
+}
+
+/** The shared instance (injection context). */
+export function injectSharedEventSource<T extends EventMap = EventMap>(): SharedEventSource<T> {
+  return inject(SHARED_EVENT_SOURCE) as unknown as SharedEventSource<T>;
+}
+
+/** Latest value of an event as a signal; unsubscribes when the component/injector is destroyed. */
+export function sseEvent<T = unknown>(event: string, callback?: (data: T, meta: EventMeta) => void): Signal<T | undefined> {
+  assertInInjectionContext(sseEvent);
+  const sse = injectSharedEventSource();
+  const value = signal<T | undefined>(undefined);
+  const off = sse.on(event, (data: T, meta: EventMeta) => {
+    value.set(data);
+    callback?.(data, meta);
+  });
+  inject(DestroyRef).onDestroy(off);
+  return value.asReadonly();
+}
+
+/** Connection state and role as signals (injection context). */
+export function sseStatus(): { state: Signal<ConnectionState>; tabRole: Signal<TabRole>; reconnect: () => void } {
+  assertInInjectionContext(sseStatus);
+  const sse = injectSharedEventSource();
+  const state = signal<ConnectionState>(sse.state);
+  const tabRole = signal<TabRole>(sse.tabRole);
+  const offs = [
+    sse.onStateChange((s) => state.set(s)),
+    sse.onLeaderChange(() => tabRole.set(sse.tabRole)),
+  ];
+  inject(DestroyRef).onDestroy(() => offs.forEach((o) => o()));
+  return { state: state.asReadonly(), tabRole: tabRole.asReadonly(), reconnect: () => sse.reconnect() };
+}
+
+/** Whether the user is authenticated for the stream, as a signal (injection context). */
+export function sseAuth(): { authenticated: Signal<boolean>; authenticate: (token: string) => void; deauthenticate: () => void } {
+  assertInInjectionContext(sseAuth);
+  const sse = injectSharedEventSource();
+  const authenticated = signal(sse.isAuthenticated);
+  const off = sse.onAuthChange((v) => authenticated.set(v));
+  inject(DestroyRef).onDestroy(off);
+  return { authenticated: authenticated.asReadonly(), authenticate: (t) => sse.authenticate(t), deauthenticate: () => sse.deauthenticate() };
+}
+
+/**
+ * An event as an Observable: `sse$('order.created').pipe(...)`. Subscribing adds the handler (and,
+ * with `autoTopics`, the topic); unsubscribing removes it. No injection context needed
+ * when you pass the instance.
+ */
+export function sse$<T = unknown>(event: string, source?: SharedEventSource): Observable<{ data: T; meta: EventMeta }> {
+  const sse = source ?? injectSharedEventSource();
+  return new Observable((subscriber) => sse.on(event, (data: T, meta: EventMeta) => subscriber.next({ data, meta })));
+}
