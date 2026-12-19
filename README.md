@@ -18,6 +18,7 @@ The leader owns the stream. If it closes or dies, another tab takes over and **r
 - [Install](#install)
 - [Quick start](#quick-start)
 - [API](#api)
+- [Svelte](#svelte)
 - [Angular](#angular)
 - [Options](#options)
 - [What is fixed vs. native `EventSource`](#what-is-fixed-vs-native-eventsource)
@@ -41,6 +42,7 @@ The leader owns the stream. If it closes or dies, another tab takes over and **r
   - [Reserved event names](#reserved-event-names)
 - [Development](#development)
 - [Ideas for further hardening (not implemented)](#ideas-for-further-hardening-not-implemented)
+
 
 
 
@@ -79,6 +81,7 @@ for await (const p of sse.stream('price', signal)) chart.add(p);
 
 React: `SharedEventSourceProvider`, `useSseEvent`, `useSseStatus`, `useSseLifecycle`, `useSseAuth` from `@gwakko/shared-sse/react`.
 Vue: `app.use(createSharedEventSource(url))`, then `useSseEvent`, `useSseStatus`, `useSseAuth` from `@gwakko/shared-sse/vue`.
+Svelte: `setSharedEventSource(url, options)`, then `sseEvent`, `sseStatus`, `sseAuth` stores from `@gwakko/shared-sse/svelte` ([details](#svelte)).
 Angular: `provideSharedEventSource(url, options)`, then `sseEvent`, `sseStatus`, `sseAuth`, `sse$` from `@gwakko/shared-sse/angular` ([details](#angular)).
 
 ## API
@@ -106,6 +109,32 @@ const sse = new SharedEventSource<Events>(url, options);
 **States** (`state`, `onStateChange`): `idle` → `connecting` → `connected`; `reconnecting` (backing off), `offline` (browser offline, retries paused), `paused` (every tab hidden, see [Pausing](#pausing-in-the-background)), `failed` (gave up — call `reconnect()`), `closed` (disconnected or logged out).
 
 Errors are `SseError` with `code` (`http`, `auth`, `content-type`, `network`, `timeout`, `protocol`, `parse`, `retries-exhausted`, `closed`, …) and, for HTTP failures, `status`.
+
+## Svelte
+
+Stores for Svelte 4 and 5 (`svelte` is an optional peer dependency):
+
+```svelte
+<!-- +layout.svelte (root) -->
+<script>
+  import { setSharedEventSource } from '@gwakko/shared-sse/svelte';
+  setSharedEventSource('/api/stream', { auth: () => token, autoTopics: true });
+</script>
+
+<!-- any descendant -->
+<script>
+  import { sseEvent, sseStatus, sseAuth, getSharedEventSource } from '@gwakko/shared-sse/svelte';
+  const order = sseEvent('order.created');   // store of the latest value
+  const status = sseStatus();                // { state, tabRole }
+  const sse = getSharedEventSource();        // the full API
+</script>
+
+<p>{$status.state} — last order: {$order?.id}</p>
+```
+
+- `setSharedEventSource` creates and connects the instance and **disposes it when that component is destroyed**.
+- `sseEvent` is lazy: the handler exists only while the store has subscribers, so with `autoTopics` a topic is requested exactly while something displays it.
+- Outside component initialisation (modules, tests) pass the instance explicitly: `sseEvent('x', sse)`.
 
 ## Angular
 

@@ -1,0 +1,55 @@
+import { getContext, onDestroy, setContext } from 'svelte';
+import { readable, type Readable } from 'svelte/store';
+import { SharedEventSource } from '../../SharedEventSource';
+import type { ConnectionState, EventMap, EventMeta, SharedEventSourceOptions, TabRole } from '../../types';
+
+const KEY = Symbol('shared-sse');
+
+/**
+ * Create the instance, connect it and make it available to the component tree. Call once, in a
+ * root component's script; it is disposed when that component is destroyed.
+ *
+ * @example
+ * <script> setSharedEventSource('/api/stream', { auth: () => token }); </script>
+ */
+export function setSharedEventSource<T extends EventMap = EventMap>(url: string, options?: SharedEventSourceOptions<T>): SharedEventSource<T> {
+  const sse = new SharedEventSource<T>(url, options);
+  void sse.connect();
+  setContext(KEY, sse);
+  onDestroy(() => sse[Symbol.dispose]());
+  return sse;
+}
+
+/** The instance provided by an ancestor's `setSharedEventSource`. */
+export function getSharedEventSource<T extends EventMap = EventMap>(): SharedEventSource<T> {
+  const sse = getContext<SharedEventSource<T> | undefined>(KEY);
+  if (!sse) throw new Error('getSharedEventSource: call setSharedEventSource(url) in an ancestor component first');
+  return sse;
+}
+
+/**
+ * Latest value of an event as a store. The handler exists only while the store has subscribers
+ * (so with `autoTopics` the topic is subscribed exactly while something displays it).
+ * Pass `sse` explicitly outside of component initialisation.
+ */
+export function sseEvent<T = unknown>(event: string, sse: SharedEventSource = getSharedEventSource()): Readable<T | undefined> {
+  return readable<T | undefined>(undefined, (set) => sse.on(event, (data: T, _meta: EventMeta) => set(data)));
+}
+
+/** Connection state and role as one store: `$status.state`, `$status.tabRole`. */
+export function sseStatus(sse: SharedEventSource = getSharedEventSource()): Readable<{ state: ConnectionState; tabRole: TabRole }> {
+  return readable({ state: sse.state, tabRole: sse.tabRole }, (set) => {
+    const push = () => set({ state: sse.state, tabRole: sse.tabRole });
+    push();
+    const offs = [sse.onStateChange(push), sse.onLeaderChange(push)];
+    return () => offs.forEach((o) => o());
+  });
+}
+
+/** Whether the stream is authenticated, as a store. */
+export function sseAuth(sse: SharedEventSource = getSharedEventSource()): Readable<boolean> {
+  return readable(sse.isAuthenticated, (set) => {
+    set(sse.isAuthenticated);
+    return sse.onAuthChange((v) => set(v));
+  });
+}

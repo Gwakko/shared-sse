@@ -6,11 +6,12 @@ export default defineConfig({
     react: 'src/adapters/react/index.ts',
     vue: 'src/adapters/vue/index.ts',
     angular: 'src/adapters/angular/index.ts',
+    svelte: 'src/adapters/svelte/index.ts',
   },
   format: ['esm', 'cjs'],
   dts: false,
   clean: true,
   sourcemap: true,
   splitting: true,
-  external: ['react', 'vue', '@angular/core', 'rxjs'],
+  external: ['react', 'vue', '@angular/core', 'rxjs', 'svelte', 'svelte/store'],
 });

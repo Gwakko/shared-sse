@@ -27,6 +27,11 @@
       "types": "./dist/adapters/angular/index.d.ts",
       "import": "./dist/angular.js",
       "require": "./dist/angular.cjs"
+    },
+    "./svelte": {
+      "types": "./dist/adapters/svelte/index.d.ts",
+      "import": "./dist/svelte.js",
+      "require": "./dist/svelte.cjs"
     }
   },
   "files": [
@@ -58,16 +63,18 @@
     "vue",
     "angular",
     "signals",
-    "sharedworker"
+    "sharedworker",
+    "svelte"
   ],
   "author": "gwakko",
   "license": "MIT",
   "sideEffects": false,
   "peerDependencies": {
-    "react": ">=19.0.0",
-    "vue": ">=3.4.0",
     "@angular/core": ">=17.0.0",
-    "rxjs": ">=7.0.0"
+    "react": ">=19.0.0",
+    "rxjs": ">=7.0.0",
+    "vue": ">=3.4.0",
+    "svelte": ">=4.0.0"
   },
   "peerDependenciesMeta": {
     "react": {
@@ -81,6 +88,9 @@
     },
     "rxjs": {
       "optional": true
+    },
+    "svelte": {
+      "optional": true
     }
   },
   "devDependencies": {
@@ -89,6 +99,7 @@
     "@types/react": "^19.2.14",
     "react": "^19.2.5",
     "rxjs": "^7.8.2",
+    "svelte": "^5.61.1",
     "tsup": "^8.5.1",
     "typescript": "^6.0.2",
     "vitest": "^4.1.4",
