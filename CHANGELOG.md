@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
 - **Topics:** server-side filtering by event name — option `topics`, `subscribe()` / `unsubscribe()`; the leader requests the union of all tabs (`?topics=a,b`). Reference servers (Node, Go, PHP) and the contract test support it.
 
 ## 0.2.0
