@@ -1,7 +1,7 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { get } from 'svelte/store';
 import { SharedEventSource } from '../src/SharedEventSource';
-import { getSharedEventSource, sseAuth, sseEvent, sseList, sseStatus } from '../src/adapters/svelte';
+import { getSharedEventSource, sseAuth, sseEvent, sseList, sseStale, sseStatus } from '../src/adapters/svelte';
 import { scriptedFetch, sseResponse } from './helpers';
 
 const until = (fn: () => void) => vi.waitFor(fn, { timeout: 3000, interval: 10 });
@@ -63,6 +63,19 @@ describe('Svelte adapter', () => {
     sseList<number>('n', { newestFirst: true, max: 2, interval: 20 }, sse).subscribe((l) => newest.push([...l]));
     s.push('event: n\nid: 5\ndata: 5\n\nevent: n\nid: 6\ndata: 6\n\nevent: n\nid: 7\ndata: 7\n\n');
     await until(() => expect(newest.at(-1)).toEqual([7, 6]));
+  });
+
+  it('sseStale() is true while the event is quiet', async () => {
+    const s = sseResponse();
+    const { sse } = make([s]);
+    await sse.connect();
+    await until(() => expect(sse.connected).toBe(true));
+    const seen: boolean[] = [];
+    const unsub = sseStale('price', 60, sse).subscribe((v) => seen.push(v));
+    await until(() => expect(seen).toEqual([false, true]));
+    s.push('event: price\nid: 1\ndata: 1\n\n');
+    await until(() => expect(seen.slice(0, 3)).toEqual([false, true, false]));
+    unsub();
   });
 
   it('sseStatus() follows state and role', async () => {

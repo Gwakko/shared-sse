@@ -95,6 +95,18 @@ export function useSseList<T = unknown>(event: string, options: ListOptions = {}
   return list;
 }
 
+/** `true` while `event` has been quiet for `after` ms (see `onStale`). */
+export function useSseStale(event: string, after: number): boolean {
+  const sse = useSharedEventSource();
+  const [stale, setStale] = useState(false);
+  useEffect(() => {
+    if (!sse) return;
+    setStale(false);
+    return sse.onStale(event, { after }, setStale);
+  }, [sse, event, after]);
+  return stale;
+}
+
 export interface SseStatus {
   state: ConnectionState;
   connected: boolean;

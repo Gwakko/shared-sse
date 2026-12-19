@@ -53,6 +53,14 @@ export function sseList<T = unknown>(event: string, options: ListOptions = {}, s
   });
 }
 
+/** `true` while `event` has been quiet for `after` ms (see `onStale`). The clock runs while there are subscribers. */
+export function sseStale(event: string, after: number, sse: SharedEventSource = getSharedEventSource()): Readable<boolean> {
+  return readable(false, (set) => {
+    set(false);
+    return sse.onStale(event, { after }, set);
+  });
+}
+
 /** Connection state and role as one store: `$status.state`, `$status.tabRole`. */
 export function sseStatus(sse: SharedEventSource = getSharedEventSource()): Readable<{ state: ConnectionState; tabRole: TabRole }> {
   return readable({ state: sse.state, tabRole: sse.tabRole }, (set) => {

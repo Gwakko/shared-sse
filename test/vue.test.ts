@@ -1,6 +1,6 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { createApp, effectScope, type App, type EffectScope } from 'vue';
-import { createSharedEventSource, useSharedEventSource, useSseEvent, useSseList, useSseStatus } from '../src/adapters/vue';
+import { createSharedEventSource, useSharedEventSource, useSseEvent, useSseList, useSseStale, useSseStatus } from '../src/adapters/vue';
 import { scriptedFetch, sseResponse } from './helpers';
 
 const until = (fn: () => void) => vi.waitFor(fn, { timeout: 3000, interval: 10 });
@@ -65,5 +65,15 @@ describe('Vue adapter', () => {
     const status = run(() => useSseStatus());
     await until(() => expect(sse.connected).toBe(true));
     await until(() => expect(status.state.value).toBe('connected'));
+  });
+
+  it('useSseStale() flips with the feed', async () => {
+    const { s, run, sse } = setup();
+    await until(() => expect(sse.connected).toBe(true));
+    const stale = run(() => useSseStale('price', 60));
+    expect(stale.value).toBe(false);
+    await until(() => expect(stale.value).toBe(true));
+    s.push('event: price\nid: 1\ndata: 1\n\n');
+    await until(() => expect(stale.value).toBe(false));
   });
 });

@@ -1,7 +1,7 @@
 # Changelog
 
 ## Unreleased
-- **`onStale(event, { after }, fn)`:** notifies when an event name goes quiet and when it returns.
+- **`onStale(event, { after }, fn)`:** notifies when an event name goes quiet and when it returns; adapter helpers `useSseStale` (React, Vue) and `sseStale` (Angular, Svelte).
 
 ## 0.8.0
 - **List helpers** in every adapter: `useSseList` (React, Vue), `sseList` (Angular, Svelte) — a capped array of one event's payloads (`max`, `newestFirst`, `interval`), one update per burst.

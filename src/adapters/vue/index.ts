@@ -54,6 +54,14 @@ export function useSseList<T = unknown>(event: string, options: ListOptions = {}
   return list;
 }
 
+/** `true` while `event` has been quiet for `after` ms (see `onStale`). */
+export function useSseStale(event: string, after: number): Readonly<Ref<boolean>> {
+  const sse = useSharedEventSource();
+  const stale = shallowRef(false);
+  onScopeDispose(sse.onStale(event, { after }, (v) => (stale.value = v)));
+  return stale;
+}
+
 /** Reactive connection status. */
 export function useSseStatus() {
   const sse = useSharedEventSource();

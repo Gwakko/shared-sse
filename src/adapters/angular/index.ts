@@ -66,6 +66,15 @@ export function sseList<T = unknown>(event: string, options: ListOptions = {}): 
   return list.asReadonly();
 }
 
+/** `true` while `event` has been quiet for `after` ms (see `onStale`). */
+export function sseStale(event: string, after: number): Signal<boolean> {
+  assertInInjectionContext(sseStale);
+  const sse = injectSharedEventSource();
+  const stale = signal(false);
+  inject(DestroyRef).onDestroy(sse.onStale(event, { after }, (v) => stale.set(v)));
+  return stale.asReadonly();
+}
+
 /** Connection state and role as signals (injection context). */
 export function sseStatus(): { state: Signal<ConnectionState>; tabRole: Signal<TabRole>; reconnect: () => void } {
   assertInInjectionContext(sseStatus);
