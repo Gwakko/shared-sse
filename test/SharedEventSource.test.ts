@@ -436,6 +436,50 @@ describe('SharedEventSource — lifecycle & state', () => {
   });
 });
 
+describe('SharedEventSource — robustness (review #7–#9)', () => {
+  it('dispose() ends a stream() that is parked waiting for the next event', async () => {
+    const { sse } = tab([sseResponse()]);
+    await sse.connect();
+    const it = sse.stream('never');
+    const pending = it.next(); // queue empty → parked
+    await new Promise((r) => setTimeout(r, 20));
+    sse[Symbol.dispose]();
+    const res = await Promise.race([pending, new Promise((r) => setTimeout(() => r('HUNG'), 500))]);
+    expect(res).toEqual({ value: undefined, done: true });
+  });
+
+  it('a server cannot fire the library\'s internal events by naming its events like them', async () => {
+    const s = sseResponse();
+    const { sse } = tab([s]);
+    const hits: string[] = [];
+    sse.on('$any' as any, () => hits.push('any'));
+    sse.onSync('x', () => hits.push('sync'));
+    sse.onConnect(() => hits.push('connect-hook'));
+    await sse.connect();
+    await until(() => expect(sse.connected).toBe(true));
+    hits.length = 0;
+    s.push('event: $lifecycle:connect\ndata: 1\n\nevent: sync:x\ndata: 1\n\nevent: $sync:x\ndata: 1\n\nevent: $any\ndata: 1\n\n');
+    s.push('event: ok\ndata: 1\n\n');
+    await until(() => expect(hits.length).toBeGreaterThanOrEqual(2));
+    await new Promise((r) => setTimeout(r, 50));
+    // `sync:x` and `ok` are ordinary events (they reach $any); the `$`-names are dropped,
+    // and none of them triggers onSync / onConnect.
+    expect(hits).toEqual(['any', 'any']);
+  });
+
+  it('a real sync() from another tab still reaches onSync', async () => {
+    const f = scriptedFetch([sseResponse()]);
+    const a = tab(f, {}, 'sync-ok').sse;
+    const b = tab(f, {}, 'sync-ok').sse;
+    await a.connect();
+    await b.connect();
+    const got: unknown[] = [];
+    b.onSync('theme', (v) => got.push(v));
+    a.sync('theme', 'dark');
+    await until(() => expect(got).toEqual(['dark']));
+  });
+});
+
 describe('SharedEventSource — auth', () => {
   it('sends the token as an Authorization header, never in the URL', async () => {
     const { sse, f } = tab([sseResponse()], { auth: () => 'tok123' });

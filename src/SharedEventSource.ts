@@ -72,6 +72,7 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
   private readonly subs = new SubscriptionManager();
   private readonly syncStore = new Map<string, unknown>();
   private readonly seen: RecentIds;
+  private readonly streamWakers = new Set<() => void>();
   private readonly cleanups: Unsubscribe[] = [];
   private readonly dom = new AbortController();
 
@@ -136,7 +137,7 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
       this.bus.subscribe<{ key: string; value: unknown }>(BUS.SYNC, (m) => {
         if (typeof m?.key !== 'string') return;
         this.syncStore.set(m.key, m.value);
-        this.subs.emit(`sync:${m.key}`, m.value);
+        this.subs.emit(`$sync:${m.key}`, m.value);
       }),
       this.bus.subscribe<{ token: string | null }>(BUS.AUTH, (m) => this.applyToken(m?.token ?? null, false)),
       this.bus.subscribe<{ from?: string }>(BUS.HELLO, (h) => {
@@ -298,6 +299,7 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
     });
     const onAbort = () => wake?.();
     signal?.addEventListener('abort', onAbort);
+    this.streamWakers.add(onAbort); // dispose() must end a stream that is parked on an empty queue
     try {
       while (!signal?.aborted && !this.disposed) {
         if (queue.length === 0) await new Promise<void>((r) => (wake = r));
@@ -306,6 +308,7 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
       }
     } finally {
       off();
+      this.streamWakers.delete(onAbort);
       signal?.removeEventListener('abort', onAbort);
     }
   }
@@ -378,7 +381,7 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
     return this.syncStore.get(key) as T | undefined;
   }
   onSync<T>(key: string, fn: (value: T) => void): Unsubscribe {
-    return this.subs.on(`sync:${key}`, (v) => fn(v as T));
+    return this.subs.on(`$sync:${key}`, (v) => fn(v as T));
   }
 
   /** Leave the group, close the stream if leader, free everything. */
@@ -488,6 +491,9 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
 
   private onWireMessage(m: WireMessage): void {
     if (typeof m?.event !== 'string') return;
+    // `$`-prefixed names are the library's own (`$any`, `$lifecycle:*`, `$sync:*`):
+    // a server must not be able to fire them.
+    if (m.event.startsWith('$')) return;
     if (this.isResync(m.event)) {
       this.seen.clear();
       this._lastEventId = undefined;
@@ -716,6 +722,7 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
     this.cleanups.length = 0;
     this.bus[Symbol.dispose]();
     this.subs.clear();
+    for (const wake of [...this.streamWakers]) wake(); // disposed → their loops exit
   }
 }
 

@@ -185,3 +185,8 @@ Have the server send `event: resync` (the reference servers in `examples/` alrea
 honour `Last-Event-ID`: the library then clears the window and the stored cursor, and your handlers still
 receive the `resync` event so you can reload state. Alternatively use globally unique ids or `dedupeWindow: 0`.
 An empty `id:` is never used for deduplication.
+
+### Reserved event names
+
+Server events whose name starts with `$` are ignored: `$any`, `$lifecycle:*` and `$sync:*` are the library's
+own channels, and a server must not be able to trigger lifecycle hooks or `onSync` handlers by naming events like them.
