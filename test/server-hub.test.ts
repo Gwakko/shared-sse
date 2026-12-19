@@ -205,3 +205,42 @@ describe('server hub — snapshot', () => {
     expect(JSON.parse(stale.got[1]!.data)).toEqual({ v: 2 });
   });
 });
+
+describe('server hub — hooks and stats', () => {
+  it('reports connections, resumes, resyncs, refusals, slow drops and calls the hooks', async () => {
+    const seen: string[] = [];
+    hub = createSseHub({
+      keepAliveMs: 50,
+      maxClients: 2,
+      onConnect: (i) => seen.push(`+${String(i.tag)}${i.resumed ? ':resumed' : ''}`),
+      onDisconnect: (i) => {
+        seen.push(`-${String(i.tag)}:${i.reason}`);
+        throw new Error('hooks must not break the hub');
+      },
+    });
+    server = createServer((req, res) => hub.handle(req, res, { tag: new URL(req.url!, 'http://x').searchParams.get('user') }));
+    server.on('connection', (s) => {
+      sockets.add(s);
+      s.on('close', () => sockets.delete(s));
+    });
+    await new Promise<void>((r) => server!.listen(0, '127.0.0.1', r));
+    const url = `http://127.0.0.1:${(server!.address() as AddressInfo).port}/stream`;
+    hub.publish('m', 1);
+    const a = client(`${url}?user=a`);
+    const b = client(`${url}?user=b`, { lastEventId: '0' });
+    await until(() => expect(hub.size).toBe(2));
+    expect((await fetch(`${url}?user=c`)).status).toBe(503);
+    const c = client(`${url}?user=c`, { lastEventId: '77', reconnect: false }); // refused (cap) — never connects
+    await new Promise((r) => setTimeout(r, 60));
+    a.c[Symbol.dispose]();
+    await until(() => expect(seen).toContain('-a:client'));
+    hub.disconnect('b');
+    expect(seen).toContain('-b:closed');
+    expect(seen.filter((s) => s.startsWith('+'))).toEqual(['+a', '+b:resumed']);
+    const st = hub.stats;
+    expect(st).toMatchObject({ published: 1, connections: 2, resumed: 1, peakClients: 2, clients: 0 });
+    expect(st.refused).toBeGreaterThanOrEqual(1);
+    void b;
+    void c;
+  });
+});

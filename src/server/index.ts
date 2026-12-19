@@ -45,6 +45,29 @@ export interface SseHubOptions {
   maxClients?: number;
   /** Max names in `?topics=`. Default 100. */
   maxTopics?: number;
+  /** A stream opened (after replay was queued). Exceptions are swallowed. */
+  onConnect?: (info: { tag: unknown; resumed: boolean }) => void;
+  /** A stream ended. `reason`: the client left, it was too slow (`slow`), or you ended it (`closed`). */
+  onDisconnect?: (info: { tag: unknown; reason: 'client' | 'slow' | 'closed' }) => void;
+}
+
+/** Counters since the hub was created (see `hub.stats`). */
+export interface HubStats {
+  published: number;
+  /** Streams currently open. */
+  clients: number;
+  /** Most streams open at once. */
+  peakClients: number;
+  /** Streams opened. */
+  connections: number;
+  /** Streams that came back with a valid `Last-Event-ID` and were replayed. */
+  resumed: number;
+  /** `resync` events sent (restart or gap). */
+  resyncs: number;
+  /** Streams dropped because they could not keep up. */
+  slowDrops: number;
+  /** Streams refused with 503 (client cap). */
+  refused: number;
 }
 
 export interface HandleOptions {
@@ -98,6 +121,8 @@ export interface SseHub {
   count(match?: PublishOptions['to']): number;
   /** Open streams. */
   readonly size: number;
+  /** A snapshot of the counters. */
+  readonly stats: HubStats;
   /** The id the next event will get. */
   readonly nextId: number;
   /** End every stream (clients reconnect and resume by id). Call on shutdown. */
@@ -130,11 +155,22 @@ export function createSseHub(options: SseHubOptions = {}): SseHub {
   let nextId = 1;
   const log: { id: number; event: string; block: string; to?: (tag: unknown) => boolean }[] = [];
   const clients = new Set<Client>();
+  const stats = { published: 0, peakClients: 0, connections: 0, resumed: 0, resyncs: 0, slowDrops: 0, refused: 0 };
+  const notify = <K extends 'onConnect' | 'onDisconnect'>(name: K, info: Parameters<NonNullable<SseHubOptions[K]>>[0]): void => {
+    try {
+      (options[name] as ((i: typeof info) => void) | undefined)?.(info);
+    } catch {
+      /* a throwing hook must not break the stream */
+    }
+  };
 
   const drop = (c: Client): void => {
     if (c.keepAlive) clearInterval(c.keepAlive);
     c.keepAlive = null;
-    clients.delete(c);
+    if (clients.delete(c)) {
+      stats.slowDrops++;
+      notify('onDisconnect', { tag: c.tag, reason: 'slow' });
+    }
     c.res.destroy();
   };
   const send = (c: Client, chunk: string): void => {
@@ -163,6 +199,7 @@ export function createSseHub(options: SseHubOptions = {}): SseHub {
   return {
     publish(event, data = null, pub = {}) {
       if (!EVENT_NAME.test(event)) throw new Error(`Invalid event name: ${event}`);
+      stats.published++;
       const id = nextId++;
       // JSON.stringify never emits a raw newline, so `data:` cannot be split or injected into.
       const block = `id: ${id}\nevent: ${event}\ndata: ${JSON.stringify(data) ?? 'null'}\n\n`;
@@ -176,6 +213,7 @@ export function createSseHub(options: SseHubOptions = {}): SseHub {
     handle(req, res, opts = {}) {
       const topics = opts.topics === undefined ? parseTopics(req.url) : opts.topics === null ? null : new Set(opts.topics);
       if (topics === undefined) return reject(res, 400, { error: 'invalid topics' });
+      if (clients.size >= maxClients) stats.refused++;
       if (clients.size >= maxClients) return reject(res, 503, { error: 'busy' }, { 'Retry-After': '5' });
 
       res.writeHead(200, {
@@ -201,13 +239,17 @@ export function createSseHub(options: SseHubOptions = {}): SseHub {
       // Replay. Single-threaded: snapshot + subscribe below is atomic, nothing slips between them.
       const raw = req.headers['last-event-id'];
       const last = typeof raw === 'string' && LAST_ID.test(raw) ? Number(raw) : null; // garbage = fresh client
+      let replayed = false;
       if (last !== null) {
         const oldest = log.length ? log[0]!.id : nextId;
         if (last >= nextId || last < oldest - 1) {
           // Restarted (ids reset) or older than the buffer: no faithful replay is possible.
+          stats.resyncs++;
           res.write(`event: resync\ndata: {"reason":"${last >= nextId ? 'restart' : 'gap'}"}\n\n`);
           sendSnapshot();
         } else {
+          stats.resumed++;
+          replayed = true;
           for (const e of log) if (e.id > last && (!topics || topics.has(e.event)) && (!e.to || e.to(client.tag))) res.write(e.block);
         }
       }
@@ -215,10 +257,13 @@ export function createSseHub(options: SseHubOptions = {}): SseHub {
       if (last === null) sendSnapshot();
       client.keepAlive = setInterval(() => send(client, ': keep-alive\n\n'), keepAliveMs);
       clients.add(client);
+      stats.connections++;
+      stats.peakClients = Math.max(stats.peakClients, clients.size);
       req.on('close', () => {
         if (client.keepAlive) clearInterval(client.keepAlive);
-        clients.delete(client);
+        if (clients.delete(client)) notify('onDisconnect', { tag: client.tag, reason: 'client' });
       });
+      notify('onConnect', { tag: client.tag, resumed: replayed });
       return true;
     },
 
@@ -232,6 +277,7 @@ export function createSseHub(options: SseHubOptions = {}): SseHub {
         c.keepAlive = null;
         clients.delete(c);
         c.res.end();
+        notify('onDisconnect', { tag: c.tag, reason: 'closed' });
         n++;
       }
       return n;
@@ -244,6 +290,9 @@ export function createSseHub(options: SseHubOptions = {}): SseHub {
       return n;
     },
 
+    get stats() {
+      return { ...stats, clients: clients.size };
+    },
     get size() {
       return clients.size;
     },
@@ -256,6 +305,7 @@ export function createSseHub(options: SseHubOptions = {}): SseHub {
         c.keepAlive = null;
         clients.delete(c);
         c.res.end();
+        notify('onDisconnect', { tag: c.tag, reason: 'closed' });
       }
     },
   };
