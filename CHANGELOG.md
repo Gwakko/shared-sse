@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- **`pause()` / `resume()` / `paused`:** hold the shared stream across all tabs (and the SharedWorker) until released; survives leader changes and late joiners.
 - **`onStale(event, { after }, fn)`:** notifies when an event name goes quiet and when it returns; adapter helpers `useSseStale` (React, Vue) and `sseStale` (Angular, Svelte).
 
 ## 0.8.0

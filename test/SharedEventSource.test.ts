@@ -1418,3 +1418,47 @@ describe('SharedEventSource — onStale()', () => {
     off();
   });
 });
+
+describe('SharedEventSource — pause() / resume()', () => {
+  it('holds the stream in every tab, resumes from Last-Event-ID, and survives a leader change and late joiners', async () => {
+    const s1 = sseResponse();
+    const s2 = sseResponse();
+    const s3 = sseResponse();
+    const f = scriptedFetch([s1, s2, s3]);
+    const ch = 'hold-1';
+    const a = tab(f, {}, ch).sse;
+    await a.connect();
+    const b = tab(f, {}, ch).sse;
+    await b.connect();
+    await until(() => expect(b.connected).toBe(true));
+    s1.push('event: m\nid: 1\ndata: 1\n\n');
+    await until(() => expect(b.lastEventId).toBe('1'));
+
+    b.pause(); // from a follower
+    await until(() => expect(a.state).toBe('paused'));
+    await until(() => expect(b.state).toBe('paused'));
+    expect(a.paused && b.paused).toBe(true);
+    expect(s1.cancelled).toBe(true);
+    expect(f.calls).toHaveLength(1);
+
+    const late = tab(f, {}, ch).sse; // joins while on hold
+    await late.connect();
+    await until(() => expect(late.state).toBe('paused'));
+    expect(late.paused).toBe(true);
+    a.reconnect(); // an explicit reconnect does not break the hold
+    await new Promise((r) => setTimeout(r, 80));
+    expect(f.calls).toHaveLength(1);
+
+    a[Symbol.dispose](); // the leader leaves while on hold: the next leader must not connect
+    await until(() => expect([b.tabRole, late.tabRole]).toContain('leader'));
+    await new Promise((r) => setTimeout(r, 150));
+    expect(f.calls).toHaveLength(1);
+    expect(b.state).toBe('paused');
+
+    late.resume();
+    await until(() => expect(b.connected).toBe(true));
+    expect(f.calls).toHaveLength(2);
+    expect(f.calls[1]!.headers.get('last-event-id')).toBe('1');
+    expect(b.paused).toBe(false);
+  });
+});

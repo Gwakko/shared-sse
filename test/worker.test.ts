@@ -375,3 +375,21 @@ describe('SharedWorker transport — dead worker (Safari)', () => {
     }
   });
 });
+
+describe('SharedWorker transport — pause() / resume()', () => {
+  it('a tab can hold and release the worker-owned stream', async () => {
+    const s1 = sseResponse();
+    const { f, tab } = setup([s1, sseResponse()]);
+    const a = tab();
+    const b = tab();
+    await Promise.all([a.connect(), b.connect()]);
+    await until(() => expect(b.connected).toBe(true));
+    a.pause();
+    await until(() => expect(b.state).toBe('paused'));
+    expect(s1.cancelled).toBe(true);
+    expect(f.calls).toHaveLength(1);
+    b.resume();
+    await until(() => expect(a.connected).toBe(true));
+    expect(f.calls).toHaveLength(2);
+  });
+});

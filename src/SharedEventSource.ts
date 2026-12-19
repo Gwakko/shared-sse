@@ -80,6 +80,8 @@ interface WireState {
   /** tabId of the joiner this reply answers; other tabs ignore it. */
   to?: string;
   retry?: ReconnectInfo;
+  /** The group was put on hold with `pause()`. */
+  held?: boolean;
 }
 
 /**
@@ -130,6 +132,8 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
   private historyApplied = false;
   private readonly waiters = new Set<(e: SseError) => void>();
   private readonly cleanups: Unsubscribe[] = [];
+  /** `pause()` was called in some tab: the stream stays closed until `resume()`. */
+  private held = false;
   private readonly latestEvents = new Map<string, { data: unknown; meta: EventMeta; at: number }>();
   private readonly dom = new AbortController();
 
@@ -219,6 +223,7 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
         this.syncStore.set(m.key, m.value);
         this.subs.emit(`$sync:${m.key}`, m.value);
       }),
+      this.bus.subscribe<{ held: boolean }>(BUS.HOLD, (m) => this.applyHold(!!m?.held)),
       this.bus.subscribe<{ token: string | null }>(BUS.AUTH, (m) => this.applyToken(m?.token ?? null, false)),
       this.bus.subscribe<{ from?: string; history?: boolean }>(BUS.HELLO, (h) => {
         if (!this.coordinator.isLeader) return;
@@ -230,6 +235,7 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
           token: this.runtimeToken,
           to: h?.from,
           retry: this.conn?.retryInfo,
+          held: this.held,
         };
         this.bus.publish(BUS.STATE, reply);
       }),
@@ -244,6 +250,7 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
         // For a late joiner this is a normal idle → <state> transition, so
         // onConnect() etc. fire as if it had been there from the start.
         this.retryInfo = s.retry;
+        if (s.held !== undefined) this.held = s.held;
         this.onLifecycle({ type: 'state', state: s.state });
         // The group gave up before this page existed (server was down, now maybe back).
         // Opening a page is a fresh reason to try again — once per joining tab, so it
@@ -696,6 +703,42 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
     return this.subs.on(`$sync:${key}`, (v) => fn(v as T));
   }
 
+  /**
+   * Put the whole group on hold: the stream closes (state `paused`) in every tab and stays closed —
+   * through leader changes and for tabs that open later — until `resume()` from any tab.
+   * Reopens from `Last-Event-ID`, so nothing sent meanwhile is lost (within the server's buffer).
+   * For "stop updating while I edit", metered connections, or a settings toggle.
+   */
+  pause(): void {
+    if (this.disposed) return;
+    this.bus.broadcast(BUS.HOLD, { held: true });
+  }
+
+  /** Release a `pause()`; the stream reopens from `Last-Event-ID`. */
+  resume(): void {
+    if (this.disposed) return;
+    this.bus.broadcast(BUS.HOLD, { held: false });
+  }
+
+  /** `true` while the group is on hold because of `pause()`. */
+  get paused(): boolean {
+    return this.held;
+  }
+
+  private applyHold(held: boolean): void {
+    if (this.disposed || held === this.held) return;
+    this.held = held;
+    if (!this.coordinator.isLeader || !this.conn) return;
+    if (held) {
+      this.cancelPauseTimer();
+      this.conn.pause();
+    } else {
+      this.pausing = false;
+      this.conn.resume();
+      this.schedulePause();
+    }
+  }
+
   /** Leave the group, close the stream if leader, free everything. */
   disconnect(): void {
     this[Symbol.dispose]();
@@ -742,13 +785,20 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
       this.topicsStartTimer = setTimeout(() => {
         this.topicsStartTimer = null;
         if (this.disposed || this.conn !== conn) return;
-        conn.start();
-        this.schedulePause();
+        this.startConn(conn);
       }, TOPICS_QUERY_WINDOW_MS);
       return;
     }
-    conn.start();
-    this.schedulePause();
+    this.startConn(conn);
+  }
+
+  /** Open the stream, unless the group is on hold (then it starts `paused` and `resume()` opens it). */
+  private startConn(conn: SseConnection): void {
+    if (this.held) conn.pause();
+    else {
+      conn.start();
+      this.schedulePause();
+    }
   }
 
   // ─── topics (server-side filtering) ────────────────────────────────────────
@@ -1309,6 +1359,7 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
   /** Resume (leaving `paused`/`failed`/…) and re-arm the pause timer. */
   private reconnectConn(): void {
     if (this.disposed || this.runtimeToken === null) return; // logged out: never restart without a token
+    if (this.held) return; // on hold: only resume() reopens
     this.pausing = false;
     this.cancelPauseTimer();
     this.conn?.reconnect();
@@ -1329,7 +1380,7 @@ export class SharedEventSource<TEvents extends EventMap = EventMap> implements D
 
   private resumeFromPause(): void {
     this.cancelPauseTimer();
-    if (this.conn?.state === 'paused') {
+    if (!this.held && this.conn?.state === 'paused') {
       this.log.debug('[SharedSSE] a tab is visible — resuming');
       this.pausing = false;
       this.conn.resume();

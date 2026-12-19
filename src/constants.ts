@@ -35,6 +35,8 @@ export const BUS = {
   HISTORY: 'sse:history',
   /** Leader's answer to HELLO. */
   STATE: 'sse:state',
+  /** `pause()` / `resume()` from any tab: hold or release the shared stream. */
+  HOLD: 'sse:hold',
   /** A tab announces it became visible/hidden (drives pauseWhenHidden). */
   VISIBILITY: 'sse:visibility',
   /** Leader asks "is any tab visible?" before pausing. */
