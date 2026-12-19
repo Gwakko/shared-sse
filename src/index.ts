@@ -1,6 +1,8 @@
 // Core
 export { SharedEventSource, type ListenOptions, type BatchOptions } from './SharedEventSource';
 
+export { EventSourceCompat, type EventSourceCompatInit } from './compat';
+
 // Building blocks (advanced usage / reuse without tab sharing)
 export { SseConnection, parseRetryAfter } from './SseConnection';
 export { SseParser } from './SseParser';

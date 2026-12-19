@@ -18,6 +18,7 @@ The leader owns the stream. If it closes or dies, another tab takes over and **r
 - [Install](#install)
 - [Quick start](#quick-start)
 - [API](#api)
+- [Drop-in for `EventSource`](#drop-in-for-eventsource)
 - [Svelte](#svelte)
 - [Angular](#angular)
 - [Options](#options)
@@ -119,6 +120,20 @@ const sse = new SharedEventSource<Events>(url, options);
 **States** (`state`, `onStateChange`): `idle` → `connecting` → `connected`; `reconnecting` (backing off), `offline` (browser offline, retries paused), `paused` (every tab hidden, see [Pausing](#pausing-in-the-background)), `failed` (gave up — call `reconnect()`), `closed` (disconnected or logged out).
 
 Errors are `SseError` with `code` (`http`, `auth`, `content-type`, `network`, `timeout`, `protocol`, `parse`, `retries-exhausted`, `closed`, …) and, for HTTP failures, `status`.
+
+## Drop-in for `EventSource`
+
+`EventSourceCompat` has the native `EventSource` API (`onopen` / `onmessage` / `onerror`, `addEventListener`, `readyState`, `CONNECTING` / `OPEN` / `CLOSED`, `close()`, `withCredentials`) on top of the shared connection, so existing code migrates by changing one word:
+
+```ts
+import { EventSourceCompat } from '@gwakko/shared-sse';
+
+const es = new EventSourceCompat('/stream', { auth: () => token });   // was: new EventSource('/stream')
+es.onmessage = (e) => console.log(e.data);
+es.addEventListener('order.created', (e) => render(JSON.parse(e.data))); // named events need no up-front registration
+```
+
+What differs from native, on purpose: the second argument also takes every `SharedEventSource` option (`auth`, `headers`, `storage`, `topics`, …); `data` stays the raw string like native (`parse: 'text'`); `readyState` is `CONNECTING` while it backs off and `CLOSED` when the retry budget is spent (native retries forever); `es.source` is the underlying `SharedEventSource` for `pause()`, `metrics` and the rest.
 
 ## Svelte
 
